@@ -7,7 +7,7 @@
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$Script:SsgticVersion = "1.2.1"
+$Script:SsgticVersion = "1.3.0"
 $Script:LogDir = "C:\SSGTIC\Logs"
 
 if (-not (Test-Path $Script:LogDir)) {
@@ -72,7 +72,7 @@ function Pause {
 function Confirm-SsgticAction {
     param([string]$Prompt)
     $ans = Read-Host "$Prompt [S/N]"
-    return ($ans -match '^[SsYy]')
+    return ($ans -match '^\s*(s|sim|y|yes)\s*$')
 }
 
 function Get-SsgticEvents {

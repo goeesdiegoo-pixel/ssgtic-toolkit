@@ -298,13 +298,16 @@ function Invoke-SsgticDiagnostic {
 
 function Invoke-SsgticNetworkDiagnostic {
     param(
-        [string]$TargetHost = "lobbytech.com.br"
+        [string]$TargetHost = "lobbytech.com.br",
+        [switch]$SkipTargetPrompt
     )
 
     Write-Host "`n=== DIAGNÓSTICO DE REDE POR ETAPAS ===" -ForegroundColor Cyan
-    $custom = Read-Host "Destino HTTPS de teste [Enter para usar: $TargetHost]"
-    if (-not [string]::IsNullOrWhiteSpace($custom)) {
-        $TargetHost = $custom.Trim() -replace '^https?://', '' -replace '/.*$', ''
+    if (-not $SkipTargetPrompt) {
+        $custom = Read-Host "Destino HTTPS de teste [Enter para usar: $TargetHost]"
+        if (-not [string]::IsNullOrWhiteSpace($custom)) {
+            $TargetHost = $custom.Trim() -replace '^https?://', '' -replace '/.*$', ''
+        }
     }
 
     Write-SsgticLog "Iniciando diagnóstico de rede para destino: $TargetHost"
@@ -503,17 +506,23 @@ function New-SsgticTicketSummary {
                "Evidências: " + ($evidencias -join " ") + "`n" +
                "Próximo passo: " + (($proximosPassos | Select-Object -Unique) -join "; ") + "."
 
+    Write-SsgticTicketSummary -Summary $summary
+    Write-SsgticLog "Resumo de chamado gerado (anonimizado=$anon)"
+}
+
+function Write-SsgticTicketSummary {
+    param([string]$Summary)
+
     Write-Host "`n--- RESUMO PARA CHAMADO ---" -ForegroundColor Cyan
-    Write-Host $summary -ForegroundColor White
+    Write-Host $Summary -ForegroundColor White
     Write-Host "---------------------------" -ForegroundColor Cyan
 
     try {
-        Set-Clipboard -Value $summary -ErrorAction Stop
+        Set-Clipboard -Value $Summary -ErrorAction Stop
         Write-Host "Resumo copiado para a área de transferência (Ctrl+V no chamado)!" -ForegroundColor Green
     } catch {
         Write-Host "Não foi possível copiar automaticamente; selecione e copie o texto acima." -ForegroundColor Yellow
     }
-    Write-SsgticLog "Resumo de chamado gerado (anonimizado=$anon)"
 }
 
 function Show-DiagnosticDetails {

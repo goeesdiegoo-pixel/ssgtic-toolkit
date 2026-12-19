@@ -4,6 +4,8 @@ function Start-SsgticMenu {
 
     while ($true) {
         Write-Host "`n--- MENU SSGTIC TOOLKIT (v$Script:SsgticVersion) ---" -ForegroundColor Cyan
+        Write-Host "R. Atendimento guiado de rede"
+        Write-Host "I. Atendimento guiado de impressão"
         Write-Host "1. Rodar Raio-X / Diagnóstico novamente"
         Write-Host "2. Diagnóstico de Rede por etapas (IP, Gateway, DNS, HTTPS)"
         Write-Host "3. Copiar Resumo para Chamado (com opção de omitir identificadores)"
@@ -17,6 +19,8 @@ function Start-SsgticMenu {
 
         $choice = Read-Host "`nDigite a opção"
         switch ($choice) {
+            "R" { Invoke-SsgticNetworkSupport; Pause }
+            "I" { Invoke-SsgticPrintSupport; Pause }
             "1" { Invoke-SsgticDiagnostic | Out-Null }
             "2" { Invoke-SsgticNetworkDiagnostic | Out-Null; Pause }
             "3" { New-SsgticTicketSummary; Pause }

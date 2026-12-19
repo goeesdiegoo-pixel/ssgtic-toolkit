@@ -20,11 +20,10 @@ function Invoke-SsgticFixes {
         "1" { Invoke-SsgticNetworkDiagnostic | Out-Null }
         "2" {
             if (-not (Confirm-SsgticAction "Isso reseta Winsock/IP e exige reinício. Continuar?")) { return }
-            Write-SsgticLog "Executando reset de rede"
-            ipconfig /flushdns
-            netsh winsock reset
-            netsh int ip reset
-            Write-Host "Reset de rede concluído. Recomenda-se reiniciar o computador." -ForegroundColor Green
+            $result = Invoke-SsgticNetworkRepair -Mode Reset
+            if ($result.ReinicioRecomendado) {
+                Write-Host "Reinicie o computador e repita o diagnóstico para confirmar o resultado." -ForegroundColor Yellow
+            }
         }
         "3" {
             Write-SsgticLog "Executando DISM RestoreHealth e SFC /scannow"
@@ -87,5 +86,45 @@ function Invoke-SsgticFixes {
         }
         "0" { return }
         default { Write-Host "Opção inválida." -ForegroundColor Red }
+    }
+}
+
+function Invoke-SsgticNetworkCommand {
+    param([string]$File, [string[]]$Arguments)
+
+    $command = Get-Command -Name $File -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $process = Start-Process -FilePath $command.Source -ArgumentList $Arguments -NoNewWindow -Wait -PassThru -ErrorAction Stop
+    return $process.ExitCode
+}
+
+function Invoke-SsgticNetworkRepair {
+    param([ValidateSet('Dns', 'Reset')][string]$Mode)
+
+    $steps = @(@{ Label = 'Limpeza do cache DNS'; File = 'ipconfig.exe'; Arguments = @('/flushdns') })
+    if ($Mode -eq 'Reset') {
+        $steps += @{ Label = 'Reset Winsock'; File = 'netsh.exe'; Arguments = @('winsock', 'reset'); Restart = $true }
+        $steps += @{ Label = 'Reset TCP/IP'; File = 'netsh.exe'; Arguments = @('int', 'ip', 'reset'); Restart = $true }
+    }
+
+    $details = foreach ($step in $steps) {
+        $restart = $false
+        try {
+            $code = Invoke-SsgticNetworkCommand -File $step.File -Arguments $step.Arguments
+            if ($null -eq $code) { throw 'O processo não retornou código de saída.' }
+            $restart = [bool]$step.Restart
+            $ok = ($code -eq 0)
+            $message = if ($ok) { "Concluído (código $code)" } else { "Falhou (código $code)" }
+        } catch {
+            $ok = $false
+            $message = "Falhou ($($_.Exception.Message))"
+        }
+        $status = if ($ok) { 'OK' } else { 'ATENCAO' }
+        Write-StatusLine $status $step.Label $message
+        Write-SsgticLog "$($step.Label): $message"
+        [pscustomobject]@{ Mensagem = "$($step.Label): $message"; ReinicioRecomendado = $restart }
+    }
+    [pscustomobject]@{
+        Detalhes = @($details | ForEach-Object { $_.Mensagem })
+        ReinicioRecomendado = [bool]($details | Where-Object { $_.ReinicioRecomendado })
     }
 }

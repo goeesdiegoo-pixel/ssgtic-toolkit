@@ -86,7 +86,7 @@ Describe 'Confirm-SsgticAction' {
     }
 
     It 'recusa N, vazio e outras respostas' {
-        foreach ($a in 'N', 'n', '', 'x') {
+        foreach ($a in 'N', 'n', '', 'x', 'sair', 'stop') {
             Mock Read-Host -MockWith ({ $a }.GetNewClosure())
             Confirm-SsgticAction 'ok?' | Should -BeFalse -Because "'$a' não deve confirmar"
         }
@@ -279,6 +279,179 @@ Describe 'Invoke-SsgticCleanup - cache do Windows Update' {
         Should -Invoke Start-Service -Times 1 -Exactly -Scope It -ParameterFilter { $Name -eq 'wuauserv' }
         Should -Invoke Write-StatusLine -Times 1 -Exactly -Scope It -ParameterFilter {
             $Status -eq 'CRITICO' -and $Detail -match 'limpar o cache: Cache em uso'
+        }
+    }
+}
+
+Describe 'Invoke-SsgticNetworkCommand' {
+    It 'retorna o código de saída de um processo nativo real' {
+        if ($env:OS -eq 'Windows_NT') {
+            Invoke-SsgticNetworkCommand -File 'cmd.exe' -Arguments @('/d', '/c', 'exit', '17') | Should -Be 17
+        } else {
+            Invoke-SsgticNetworkCommand -File '/bin/sh' -Arguments @('-c', '"exit 17"') | Should -Be 17
+        }
+    }
+}
+
+Describe 'Invoke-SsgticNetworkRepair' {
+    It 'registra cada saída e recomenda reinício mesmo com reset parcial' {
+        Mock Write-StatusLine {}
+        Mock Write-SsgticLog {}
+        Mock Invoke-SsgticNetworkCommand { 0 }
+        Mock Invoke-SsgticNetworkCommand { 5 } -ParameterFilter { $Arguments[0] -eq 'int' }
+
+        $result = Invoke-SsgticNetworkRepair -Mode Reset
+
+        $result.Detalhes -join ' | ' | Should -Match 'DNS: Concluído.*Winsock: Concluído.*TCP/IP: Falhou \(código 5\)'
+        $result.ReinicioRecomendado | Should -BeTrue
+    }
+}
+
+Describe 'Atendimento guiado de rede' {
+    BeforeEach {
+        Mock Write-Host {}
+        Mock Write-StatusLine {}
+        Mock Write-SsgticLog {}
+        Mock Set-Clipboard {}
+        Mock Test-IsAdmin { $true }
+        Mock Read-Host { '1' }
+        Mock Confirm-SsgticAction { $true }
+        Mock Invoke-SsgticNetworkDiagnostic {
+            @{ IPv4 = '192.0.2.10'; Gateway = '192.0.2.1'; DNSResolveOk = $false; HttpsOk = $false
+               DestinoTeste = 'intranet.example.test'; Diagnostico = 'Falha de DNS no destino informado.' }
+        }
+        Mock Invoke-SsgticNetworkDiagnostic {
+            @{ IPv4 = '192.0.2.10'; Gateway = '192.0.2.1'; DNSResolveOk = $true; HttpsOk = $true
+               DestinoTeste = 'intranet.example.test'; Diagnostico = 'DNS e HTTPS OK no destino informado.' }
+        } -ParameterFilter { $SkipTargetPrompt }
+        Mock Invoke-SsgticNetworkCommand { 0 }
+    }
+
+    It 'limpa só o cache confirmado, retesta o mesmo destino e copia o resumo' {
+        Invoke-SsgticNetworkSupport
+
+        Should -Invoke Invoke-SsgticNetworkCommand -Scope It -Exactly -Times 1
+        Should -Invoke Invoke-SsgticNetworkCommand -Scope It -Exactly -Times 1 -ParameterFilter {
+            $File -eq 'ipconfig.exe' -and $Arguments[0] -eq '/flushdns'
+        }
+        Should -Invoke Invoke-SsgticNetworkDiagnostic -Scope It -Exactly -Times 1 -ParameterFilter {
+            $SkipTargetPrompt -and $TargetHost -eq 'intranet.example.test'
+        }
+        Should -Invoke Set-Clipboard -Scope It -ParameterFilter {
+            $Value -match 'Diagnóstico inicial: Falha de DNS' -and $Value -match 'Limpeza do cache DNS: Concluído' -and
+            $Value -match 'Reteste: DNS e HTTPS OK' -and $Value -match 'Próximo passo:'
+        }
+    }
+
+    It 'encerra com resumo e sem alterar a rede quando o técnico recusa o reset' {
+        Mock Read-Host { '2' }
+        Mock Confirm-SsgticAction { $false }
+        Invoke-SsgticNetworkSupport
+
+        Should -Invoke Invoke-SsgticNetworkCommand -Scope It -Exactly -Times 0
+        Should -Invoke Invoke-SsgticNetworkDiagnostic -Scope It -Exactly -Times 1
+        Should -Invoke Set-Clipboard -Scope It -ParameterFilter { $Value -match 'Correção de rede não confirmada' }
+    }
+
+    It 'mostra falha da correção e identifica que o reteste do reset foi antes de reiniciar' {
+        Mock Read-Host { '2' }
+        Mock Invoke-SsgticNetworkCommand { 1 } -ParameterFilter { $Arguments[0] -eq 'int' }
+        Invoke-SsgticNetworkSupport
+
+        Should -Invoke Set-Clipboard -Scope It -ParameterFilter {
+            $Value -match 'Reset TCP/IP: Falhou' -and $Value -match 'Reteste: Antes do reinício' -and
+            $Value -match 'Agendar o reinício'
+        }
+    }
+
+    It 'mantém o diagnóstico quando a sessão não tem privilégios para corrigir' {
+        Mock Test-IsAdmin { $false }
+        Invoke-SsgticNetworkSupport
+
+        Should -Invoke Invoke-SsgticNetworkCommand -Scope It -Exactly -Times 0
+        Should -Invoke Set-Clipboard -Scope It -ParameterFilter { $Value -match 'exigem PowerShell como Administrador' }
+    }
+}
+
+Describe 'Atendimento guiado de impressão' {
+    BeforeEach {
+        $Script:SupportJobs = @(41, 42)
+        $Script:SupportSpooler = 'Running'
+        Mock Write-Host {}
+        Mock Write-StatusLine {}
+        Mock Write-SsgticLog {}
+        Mock Set-Clipboard {}
+        Mock Test-IsAdmin { $true }
+        Mock Read-Host { '2' }
+        Mock Read-Host { '1' } -ParameterFilter { $Prompt -like 'Número da impressora*' }
+        Mock Confirm-SsgticAction { $true }
+        Mock Get-Service { [pscustomobject]@{ Status = $Script:SupportSpooler } }
+        Mock Start-Service { $Script:SupportSpooler = 'Running' }
+        Mock Restart-Service {}
+        Mock Get-Printer {
+            [pscustomobject]@{ Name = 'Almoxarifado [A]'; PrinterStatus = 'Normal' }
+            [pscustomobject]@{ Name = 'Recepção'; PrinterStatus = 'Normal' }
+        }
+        Mock Get-PrintJob {
+            foreach ($id in $Script:SupportJobs) { [pscustomobject]@{ ID = $id } }
+        }
+        Mock Remove-PrintJob {
+            $Script:SupportJobs = @($Script:SupportJobs | Where-Object { $_ -ne $ID })
+        }
+    }
+
+    It 'cancela só os trabalhos apresentados da fila escolhida e retesta a mesma fila' {
+        Invoke-SsgticPrintSupport
+
+        Should -Invoke Confirm-SsgticAction -Scope It -ParameterFilter { $Prompt -match '2 trabalho' }
+        Should -Invoke Remove-PrintJob -Scope It -Exactly -Times 2
+        Should -Invoke Remove-PrintJob -Scope It -Exactly -Times 2 -ParameterFilter {
+            $PrinterName -eq 'Almoxarifado [A]' -and $ID -in @(41, 42)
+        }
+        Should -Invoke Get-PrintJob -Scope It -Exactly -Times 2 -ParameterFilter { $PrinterName -eq 'Almoxarifado [A]' }
+        Should -Invoke Set-Clipboard -Scope It -ParameterFilter {
+            $Value -match 'Diagnóstico inicial:.*2 trabalho' -and $Value -match '2 de 2 trabalho' -and
+            $Value -match 'Reteste:.*0 trabalho' -and $Value -match 'confirmar a saída física'
+        }
+    }
+
+    It 'preserva a fila quando o cancelamento não é confirmado' {
+        Mock Confirm-SsgticAction { $false }
+        Invoke-SsgticPrintSupport
+
+        Should -Invoke Remove-PrintJob -Scope It -Exactly -Times 0
+        Should -Invoke Restart-Service -Scope It -Exactly -Times 0
+        Should -Invoke Get-PrintJob -Scope It -Exactly -Times 1
+        Should -Invoke Set-Clipboard -Scope It -ParameterFilter { $Value -match 'Correção de impressão não confirmada' }
+    }
+
+    It 'inicia um spooler parado e verifica a fila escolhida após iniciar' {
+        $Script:SupportSpooler = 'Stopped'
+        Invoke-SsgticPrintSupport
+
+        Should -Invoke Start-Service -Scope It -Exactly -Times 1 -ParameterFilter { $Name -eq 'Spooler' }
+        Should -Invoke Remove-PrintJob -Scope It -Exactly -Times 0
+        Should -Invoke Set-Clipboard -Scope It -ParameterFilter {
+            $Value -match 'Diagnóstico inicial: Spooler: Stopped' -and $Value -match 'Reteste: Spooler em execução.*2 trabalho'
+        }
+    }
+
+    It 'mostra o spooler ainda parado quando o reinício falha' {
+        Mock Read-Host { '1' }
+        Mock Restart-Service { $Script:SupportSpooler = 'Stopped'; throw 'Falha de serviço' }
+        Invoke-SsgticPrintSupport
+
+        Should -Invoke Set-Clipboard -Scope It -ParameterFilter {
+            $Value -match 'Reiniciar spooler: falha' -and $Value -match 'Reteste: Spooler: Stopped'
+        }
+    }
+
+    It 'registra remoção parcial com a quantidade que restou no reteste' {
+        Mock Remove-PrintJob { throw 'Acesso negado' } -ParameterFilter { $ID -eq 42 }
+        Invoke-SsgticPrintSupport
+
+        Should -Invoke Set-Clipboard -Scope It -ParameterFilter {
+            $Value -match '1 de 2 trabalho' -and $Value -match 'Falhas: 1' -and $Value -match 'Reteste:.*1 trabalho'
         }
     }
 }
