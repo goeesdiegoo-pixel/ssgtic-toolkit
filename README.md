@@ -35,6 +35,17 @@ Get-FileHash "$env:TEMP\ssgtic.ps1" -Algorithm SHA256
 - **Distinção explícita de falhas**: Consultas sem permissão ou que falham passam a reportar *"Não foi possível verificar"* em vez de `[OK]`.
 - **Limpeza com prévia e resultado real**: Exibe tamanho estimado antes, permite escolher Temp, Cache do Windows Update e Lixeira separadamente, e mostra o espaço recuperado e eventuais itens em uso.
 
+## Testes
+
+Testes com Pester 5 em `tests/`. Rodam automaticamente no GitHub Actions (PowerShell 5.1 e 7) e também localmente:
+
+```powershell
+Install-Module Pester -MinimumVersion 5.0.0 -Force -SkipPublisherCheck
+Invoke-Pester -Path .\tests -Output Detailed
+```
+
+Se o teste "dist contém o conteúdo atual de src/" falhar, rode `.\Build.ps1` e faça commit do `dist/`.
+
 ## Estrutura
 
 - `src/00-Header.ps1` — Logs (`C:\SSGTIC\Logs`), checagem de Administrador e helpers de status.
