@@ -80,15 +80,31 @@ function Invoke-SsgticCleanup {
             Write-StatusLine "ATENCAO" "Windows Update" "Não executado: requer privilégios de Administrador"
             $totalFailed++
         } else {
+            $serviceStopped = $false
             try {
                 Stop-Service -Name wuauserv -Force -ErrorAction Stop
+                $serviceStopped = $true
                 $r3 = Clear-FolderWithReport -Label "Cache WinUpdate" -Path $wuPath
                 $totalRecovered += $r3.Recovered
                 $totalFailed    += $r3.Failed
-                Start-Service -Name wuauserv -ErrorAction SilentlyContinue
             } catch {
-                Write-StatusLine "CRITICO" "Windows Update" "Falha ao parar serviço wuauserv: $($_.Exception.Message)"
+                $stage = if ($serviceStopped) { "limpar o cache" } else { "parar o serviço wuauserv" }
+                Write-StatusLine "CRITICO" "Windows Update" "Falha ao ${stage}: $($_.Exception.Message)"
                 $totalFailed++
+            } finally {
+                if ($serviceStopped) {
+                    try {
+                        Start-Service -Name wuauserv -ErrorAction Stop
+                        $service = Get-Service -Name wuauserv -ErrorAction Stop
+                        if ($service.Status -ne 'Running') {
+                            throw "Estado após a tentativa de iniciar: $($service.Status)."
+                        }
+                        Write-StatusLine "OK" "Windows Update" "Serviço wuauserv em execução"
+                    } catch {
+                        Write-StatusLine "CRITICO" "Windows Update" "Falha ao iniciar ou confirmar o serviço wuauserv: $($_.Exception.Message)"
+                        $totalFailed++
+                    }
+                }
             }
         }
     }

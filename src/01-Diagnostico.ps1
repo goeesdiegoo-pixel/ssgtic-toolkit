@@ -407,6 +407,8 @@ function Invoke-SsgticNetworkDiagnostic {
         $netResult.Diagnostico = "Sem resposta do gateway ($($netResult.Gateway)) e falha no DNS. Verifique conexão física/Wi-Fi, VLAN ou considere resetar a rede."
     } elseif ($netResult.DNSResolveOk -and -not $netResult.HttpsOk) {
         $netResult.Diagnostico = "DNS resolveu $TargetHost, mas a conexão HTTPS falhou. Verifique proxy, firewall, data/hora do sistema ou bloqueio na porta 443."
+    } elseif (-not $netResult.GatewayPingOk) {
+        $netResult.Diagnostico = "DNS e HTTPS funcionaram para $TargetHost. O gateway $($netResult.Gateway) não respondeu ao ping e pode estar bloqueando ICMP."
     } else {
         $netResult.Diagnostico = "Rede operacional até https://$TargetHost (IP, Gateway, DNS e HTTPS OK)."
     }

@@ -1,5 +1,5 @@
 # ============================================================================
-# SSGTIC Toolkit v1.2.0 - Compilado em 2026-12-19 18:49:41
+# SSGTIC Toolkit v1.2.0 - Compilado em 2026-12-19 19:11:46
 # Uso: irm lobbytech.com.br/win | iex
 # ============================================================================
 
@@ -506,6 +506,8 @@ function Invoke-SsgticNetworkDiagnostic {
         $netResult.Diagnostico = "Sem resposta do gateway ($($netResult.Gateway)) e falha no DNS. Verifique conexão física/Wi-Fi, VLAN ou considere resetar a rede."
     } elseif ($netResult.DNSResolveOk -and -not $netResult.HttpsOk) {
         $netResult.Diagnostico = "DNS resolveu $TargetHost, mas a conexão HTTPS falhou. Verifique proxy, firewall, data/hora do sistema ou bloqueio na porta 443."
+    } elseif (-not $netResult.GatewayPingOk) {
+        $netResult.Diagnostico = "DNS e HTTPS funcionaram para $TargetHost. O gateway $($netResult.Gateway) não respondeu ao ping e pode estar bloqueando ICMP."
     } else {
         $netResult.Diagnostico = "Rede operacional até https://$TargetHost (IP, Gateway, DNS e HTTPS OK)."
     }
@@ -735,15 +737,31 @@ function Invoke-SsgticCleanup {
             Write-StatusLine "ATENCAO" "Windows Update" "Não executado: requer privilégios de Administrador"
             $totalFailed++
         } else {
+            $serviceStopped = $false
             try {
                 Stop-Service -Name wuauserv -Force -ErrorAction Stop
+                $serviceStopped = $true
                 $r3 = Clear-FolderWithReport -Label "Cache WinUpdate" -Path $wuPath
                 $totalRecovered += $r3.Recovered
                 $totalFailed    += $r3.Failed
-                Start-Service -Name wuauserv -ErrorAction SilentlyContinue
             } catch {
-                Write-StatusLine "CRITICO" "Windows Update" "Falha ao parar serviço wuauserv: $($_.Exception.Message)"
+                $stage = if ($serviceStopped) { "limpar o cache" } else { "parar o serviço wuauserv" }
+                Write-StatusLine "CRITICO" "Windows Update" "Falha ao ${stage}: $($_.Exception.Message)"
                 $totalFailed++
+            } finally {
+                if ($serviceStopped) {
+                    try {
+                        Start-Service -Name wuauserv -ErrorAction Stop
+                        $service = Get-Service -Name wuauserv -ErrorAction Stop
+                        if ($service.Status -ne 'Running') {
+                            throw "Estado após a tentativa de iniciar: $($service.Status)."
+                        }
+                        Write-StatusLine "OK" "Windows Update" "Serviço wuauserv em execução"
+                    } catch {
+                        Write-StatusLine "CRITICO" "Windows Update" "Falha ao iniciar ou confirmar o serviço wuauserv: $($_.Exception.Message)"
+                        $totalFailed++
+                    }
+                }
             }
         }
     }

@@ -1,4 +1,4 @@
-#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
+﻿#Requires -Modules @{ ModuleName = 'Pester'; ModuleVersion = '5.0.0' }
 
 BeforeAll {
     $Script:Root   = Split-Path -Parent $PSScriptRoot
@@ -196,5 +196,89 @@ Describe 'Clear-FolderWithReport' {
         $r = Clear-FolderWithReport -Label 'Teste' -Path (Join-Path $TestDrive 'inexistente')
         $r.Before | Should -Be 0
         $r.Failed | Should -Be 0
+    }
+}
+
+Describe 'Invoke-SsgticNetworkDiagnostic' {
+    BeforeEach {
+        Mock Read-Host { '' }
+        Mock Write-Host {}
+        Mock Write-StatusLine {}
+        Mock Write-SsgticLog {}
+        Mock Get-NetIPConfiguration {
+            [pscustomobject]@{
+                InterfaceAlias = 'Ethernet'
+                NetAdapter = [pscustomobject]@{ Status = 'Up' }
+                IPv4Address = [pscustomobject]@{ IPAddress = '192.0.2.10' }
+                IPv4DefaultGateway = [pscustomobject]@{ NextHop = '192.0.2.1' }
+                DNSServer = [pscustomobject]@{ AddressFamily = 2; ServerAddresses = @('192.0.2.53') }
+            }
+        }
+        Mock Resolve-DnsName { [pscustomobject]@{ IPAddress = '192.0.2.20' } }
+        Mock Invoke-WebRequest { [pscustomobject]@{ StatusCode = 200 } }
+    }
+
+    It 'informa que o gateway não respondeu quando DNS e HTTPS funcionam' {
+        Mock Test-Connection { $false }
+        $result = Invoke-SsgticNetworkDiagnostic -TargetHost 'example.test'
+        $result.HttpsOk | Should -BeTrue
+        $result.Diagnostico | Should -Match 'DNS e HTTPS funcionaram'
+        $result.Diagnostico | Should -Match '192\.0\.2\.1 não respondeu ao ping'
+    }
+
+    It 'confirma que todas as etapas passaram quando o gateway responde' {
+        Mock Test-Connection { $true }
+        (Invoke-SsgticNetworkDiagnostic -TargetHost 'example.test').Diagnostico | Should -Match 'IP, Gateway, DNS e HTTPS OK'
+    }
+}
+
+Describe 'Invoke-SsgticCleanup - cache do Windows Update' {
+    BeforeEach {
+        Mock Read-Host { 'N' }
+        Mock Read-Host { 'S' } -ParameterFilter { $Prompt -like 'Limpar cache do Windows Update*' }
+        Mock Write-Host {}
+        Mock Write-StatusLine {}
+        Mock Write-SsgticLog {}
+        Mock Test-IsAdmin { $true }
+        Mock Get-FolderSizeBytes { 0 }
+        Mock Clear-FolderWithReport { [pscustomobject]@{ Recovered = 0; Failed = 0 } }
+        Mock Stop-Service {}
+        Mock Start-Service {}
+        Mock Get-Service { [pscustomobject]@{ Status = 'Running' } }
+    }
+
+    It 'confirma que o serviço está em execução após a limpeza' {
+        Invoke-SsgticCleanup
+        Should -Invoke Get-Service -Times 1 -Exactly -Scope It -ParameterFilter { $Name -eq 'wuauserv' }
+        Should -Invoke Write-StatusLine -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Label -eq 'Windows Update' -and $Status -eq 'OK'
+        }
+    }
+
+    It 'contabiliza a falha ao iniciar o serviço' {
+        Mock Start-Service { throw 'Acesso negado' }
+        Invoke-SsgticCleanup
+        Should -Invoke Write-StatusLine -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Status -eq 'CRITICO' -and $Detail -match 'wuauserv: Acesso negado'
+        }
+        Should -Invoke Write-SsgticLog -Scope It -ParameterFilter { $Message -match '1 falhas$' }
+    }
+
+    It 'contabiliza a falha se o serviço continua parado após iniciar' {
+        Mock Get-Service { [pscustomobject]@{ Status = 'Stopped' } }
+        Invoke-SsgticCleanup
+        Should -Invoke Write-StatusLine -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Status -eq 'CRITICO' -and $Detail -match 'Stopped'
+        }
+        Should -Invoke Write-SsgticLog -Scope It -ParameterFilter { $Message -match '1 falhas$' }
+    }
+
+    It 'tenta restaurar o serviço mesmo se a limpeza do cache falhar' {
+        Mock Clear-FolderWithReport { throw 'Cache em uso' }
+        Invoke-SsgticCleanup
+        Should -Invoke Start-Service -Times 1 -Exactly -Scope It -ParameterFilter { $Name -eq 'wuauserv' }
+        Should -Invoke Write-StatusLine -Times 1 -Exactly -Scope It -ParameterFilter {
+            $Status -eq 'CRITICO' -and $Detail -match 'limpar o cache: Cache em uso'
+        }
     }
 }
