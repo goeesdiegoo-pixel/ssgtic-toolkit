@@ -1,5 +1,5 @@
 # ============================================================================
-# SSGTIC Toolkit v1.2.0 - Compilado em 2026-12-19 19:11:46
+# SSGTIC Toolkit v1.2.1 - Compilado em 2026-12-19 19:18:55
 # Uso: irm lobbytech.com.br/win | iex
 # ============================================================================
 
@@ -13,7 +13,7 @@
 
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$Script:SsgticVersion = "1.2.0"
+$Script:SsgticVersion = "1.2.1"
 $Script:LogDir = "C:\SSGTIC\Logs"
 
 if (-not (Test-Path $Script:LogDir)) {

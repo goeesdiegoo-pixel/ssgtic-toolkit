@@ -1,4 +1,4 @@
-# SSGTIC Toolkit (v1.2.0)
+# SSGTIC Toolkit (v1.2.1)
 
 Utilitário modular em PowerShell para diagnóstico rápido (Raio-X), diagnóstico de rede por etapas, limpeza com prévia real e correção de erros em estações Windows.
 
@@ -21,6 +21,12 @@ Get-FileHash "$env:TEMP\ssgtic.ps1" -Algorithm SHA256
 # (leitura explícita em UTF-8: o PowerShell 5.1 assume ANSI e quebraria os acentos):
 iex (Get-Content "$env:TEMP\ssgtic.ps1" -Raw -Encoding UTF8)
 ```
+
+## Correções da v1.2.1
+
+- **Diagnóstico de rede** informa quando o gateway não responde ao ping, mesmo com DNS e HTTPS funcionando.
+- **Limpeza do Windows Update** tenta restaurar o serviço `wuauserv` após a limpeza do cache e contabiliza falhas ao iniciar ou confirmar seu estado.
+- **Testes** usam UTF-8 com BOM para preservar os acentos no Windows PowerShell 5.1 e cobrem os casos de rede e serviço acima.
 
 ## Novidades da v1.2.0
 
