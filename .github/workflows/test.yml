@@ -25,4 +25,14 @@ jobs:
         run: |
           Import-Module Pester -MinimumVersion 5.0.0
           $r = Invoke-Pester -Path ./tests -Output Detailed -PassThru
-          if ($r.FailedCount -gt 0) { exit 1 }
+          foreach ($c in $r.Containers) {
+            foreach ($e in $c.ErrorRecord) {
+              $msg = ($e | Out-String) -replace '\r?\n', ' | '
+              Write-Host "::error::CONTAINER $($c.Name): $msg"
+            }
+          }
+          foreach ($t in $r.Failed) {
+            $msg = ($t.ErrorRecord | Out-String) -replace '\r?\n', ' | '
+            Write-Host "::error::TEST $($t.ExpandedPath): $msg"
+          }
+          if ($r.FailedCount -gt 0 -or $r.FailedContainersCount -gt 0 -or $r.Result -ne 'Passed') { exit 1 }
