@@ -1,6 +1,6 @@
 # ============================================================================
-# SSGTIC Toolkit - Compilado em 2026-12-19 17:28:58
-# Uso: irm <SUA_URL>/ssgtic.ps1 | iex
+# SSGTIC Toolkit v1.1.0 - Compilado em 2026-12-19 18:15:46
+# Uso: irm lobbytech.com.br/win | iex
 # ============================================================================
 
 # --- BEGIN: src/00-Header.ps1 ---
@@ -13,7 +13,7 @@
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Script:SsgticVersion = "1.0.0"
+$Script:SsgticVersion = "1.1.0"
 $Script:LogDir = "C:\SSGTIC\Logs"
 
 if (-not (Test-Path $Script:LogDir)) {
@@ -79,66 +79,96 @@ function Invoke-SsgticDiagnostic {
         [switch]$Quiet
     )
 
-    Write-SsgticLog "Iniciando diagnóstico completo (Raio-X)"
+    Write-SsgticLog "Iniciando diagnóstico completo (Raio-X v$Script:SsgticVersion)"
     $report = [ordered]@{
-        Timestamp       = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
-        Hostname        = $env:COMPUTERNAME
-        Usuario         = "$env:USERDOMAIN\$env:USERNAME"
-        IsAdmin         = (Test-IsAdmin)
-        Sistema         = $null
-        Reinicios       = @{}
-        Bateria         = @{}
-        Discos          = @()
-        DriversComErro  = @()
-        HoraNTP         = $null
-        ReinicioPendente = $false
-        ErrosApps       = @()
+        Versao           = $Script:SsgticVersion
+        Timestamp        = (Get-Date -Format "yyyy-MM-dd HH:mm:ss")
+        Hostname         = $env:COMPUTERNAME
+        Usuario          = "$env:USERDOMAIN\$env:USERNAME"
+        IsAdmin          = (Test-IsAdmin)
+        Sistema          = $null
+        Reinicios        = @{}
+        Bateria          = @{}
+        Volumes          = @()
+        Discos           = @()
+        DriversComErro   = $null
+        HoraNTP          = $null
+        ReinicioPendente = $null
+        ErrosApps        = $null
+        Rede             = $null
     }
 
     # 1. Info Básica do Sistema
     $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
     $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
     $bios = Get-CimInstance Win32_BIOS -ErrorAction SilentlyContinue
-    $uptime = if ($os) { (Get-Date) - $os.LastBootUpTime } else { [TimeSpan]::Zero }
+    $uptime = if ($os -and $os.LastBootUpTime) { (Get-Date) - $os.LastBootUpTime } else { [TimeSpan]::Zero }
 
     $report.Sistema = [ordered]@{
-        OS         = if ($os) { "$($os.Caption) ($($os.Version))" } else { "Desconhecido" }
-        Modelo     = if ($cs) { "$($cs.Manufacturer) $($cs.Model)" } else { "Desconhecido" }
-        Serial     = if ($bios) { $bios.SerialNumber } else { "N/A" }
-        RAM_GB     = if ($cs) { [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) } else { 0 }
-        Uptime     = "{0}d {1:D2}h {2:D2}m" -f $uptime.Days, $uptime.Hours, $uptime.Minutes
+        OS     = if ($os) { "$($os.Caption) ($($os.Version))" } else { "Não foi possível verificar" }
+        Modelo = if ($cs) { "$($cs.Manufacturer) $($cs.Model)" } else { "Não foi possível verificar" }
+        Serial = if ($bios) { $bios.SerialNumber } else { "N/A" }
+        RAM_GB = if ($cs) { [math]::Round($cs.TotalPhysicalMemory / 1GB, 1) } else { 0 }
+        Uptime = "{0}d {1:D2}h {2:D2}m" -f $uptime.Days, $uptime.Hours, $uptime.Minutes
     }
 
     if (-not $Quiet) {
         Clear-Host
-        Write-Host "================ RAIO-X / DIAGNÓSTICO - SSGTIC ================" -ForegroundColor Cyan
+        Write-Host "============= RAIO-X / DIAGNÓSTICO - SSGTIC v$Script:SsgticVersion =============" -ForegroundColor Cyan
         Write-Host "Máquina : $($report.Hostname) | Usuário: $($report.Usuario)" -ForegroundColor White
         Write-Host "Modelo  : $($report.Sistema.Modelo) | S/N: $($report.Sistema.Serial)" -ForegroundColor Gray
         Write-Host "Sistema : $($report.Sistema.OS) | RAM: $($report.Sistema.RAM_GB) GB | Uptime: $($report.Sistema.Uptime)" -ForegroundColor Gray
         if (-not $report.IsAdmin) {
-            Write-Host "AVISO   : Rodando SEM privilégios de Administrador (alguns testes podem ser limitados)." -ForegroundColor Yellow
+            Write-Host "AVISO   : Rodando SEM privilégios de Administrador (alguns testes podem falhar)." -ForegroundColor Yellow
         }
-        Write-Host "---------------------------------------------------------------" -ForegroundColor DarkGray
+        Write-Host "-------------------------------------------------------------------" -ForegroundColor DarkGray
     }
 
     # 2. Reinícios Inesperados (Kernel-Power 41 & 6008) + BSOD (1001) últimos 14 dias
     $since = (Get-Date).AddDays(-14)
-    $kp41 = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=41; StartTime=$since} -ErrorAction SilentlyContinue)
-    $ev6008 = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=6008; StartTime=$since} -ErrorAction SilentlyContinue)
-    $bsod = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=1001; StartTime=$since} -ErrorAction SilentlyContinue | Where-Object { $_.ProviderName -match 'BugCheck|WER' })
-    $minidumps = @(Get-ChildItem -Path "C:\Windows\Minidump" -Filter "*.dmp" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending)
+    $evCheckOk = $true
+    $kp41 = @(); $ev6008 = @(); $bsod = @()
+    try {
+        $kp41 = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=41; StartTime=$since} -ErrorAction Stop)
+    } catch {
+        if ($_.Exception.Message -notmatch "No events were found|Nenhum evento encontrado") { $evCheckOk = $false }
+    }
+    try {
+        $ev6008 = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=6008; StartTime=$since} -ErrorAction Stop)
+    } catch {
+        if ($_.Exception.Message -notmatch "No events were found|Nenhum evento encontrado") { $evCheckOk = $false }
+    }
+    try {
+        $bsod = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=1001; StartTime=$since} -ErrorAction Stop | Where-Object { $_.ProviderName -match 'BugCheck|WER' })
+    } catch {
+        if ($_.Exception.Message -notmatch "No events were found|Nenhum evento encontrado") { $evCheckOk = $false }
+    }
+
+    $minidumpOk = $true
+    $minidumps = @()
+    if (Test-Path "C:\Windows\Minidump") {
+        try {
+            $minidumps = @(Get-ChildItem -Path "C:\Windows\Minidump" -Filter "*.dmp" -ErrorAction Stop | Sort-Object LastWriteTime -Descending)
+        } catch {
+            $minidumpOk = $false
+        }
+    }
 
     $report.Reinicios = @{
-        KernelPower41Count = $kp41.Count
-        KernelPower41Dates = @($kp41 | Select-Object -First 5 | ForEach-Object { $_.TimeCreated.ToString("dd/MM HH:mm") })
+        ConsultaEventosOk   = $evCheckOk
+        ConsultaMinidumpOk  = $minidumpOk
+        KernelPower41Count  = $kp41.Count
+        KernelPower41Dates  = @($kp41 | Select-Object -First 5 | ForEach-Object { $_.TimeCreated.ToString("dd/MM HH:mm") })
         Unexpected6008Count = $ev6008.Count
-        BugCheckCount      = $bsod.Count
-        MinidumpCount      = $minidumps.Count
-        LatestMinidump     = if ($minidumps.Count -gt 0) { $minidumps[0].LastWriteTime.ToString("dd/MM/yyyy HH:mm") } else { $null }
+        BugCheckCount       = $bsod.Count
+        MinidumpCount       = $minidumps.Count
+        LatestMinidump      = if ($minidumps.Count -gt 0) { $minidumps[0].LastWriteTime.ToString("dd/MM/yyyy HH:mm") } else { $null }
     }
 
     if (-not $Quiet) {
-        if ($kp41.Count -gt 0) {
+        if (-not $evCheckOk) {
+            Write-StatusLine "ATENCAO" "Reinícios Inesperados" "Não foi possível verificar o log System (permissão ou serviço de eventos)"
+        } elseif ($kp41.Count -gt 0) {
             Write-StatusLine "CRITICO" "Reinícios (ID 41)" "$($kp41.Count) evento(s) Kernel-Power nos últimos 14 dias (último: $($report.Reinicios.KernelPower41Dates[0]))"
         } elseif ($ev6008.Count -gt 0) {
             Write-StatusLine "ATENCAO" "Desligamentos (6008)" "$($ev6008.Count) desligamento(s) inesperado(s) nos últimos 14 dias"
@@ -146,7 +176,9 @@ function Invoke-SsgticDiagnostic {
             Write-StatusLine "OK" "Reinícios Inesperados" "Nenhum evento Kernel-Power 41 ou 6008 nos últimos 14 dias"
         }
 
-        if ($minidumps.Count -gt 0 -or $bsod.Count -gt 0) {
+        if (-not $minidumpOk) {
+            Write-StatusLine "ATENCAO" "Tela Azul (BSOD)" "Não foi possível ler C:\Windows\Minidump (requer Administrador)"
+        } elseif ($minidumps.Count -gt 0 -or $bsod.Count -gt 0) {
             $detailDump = if ($minidumps.Count -gt 0) { "$($minidumps.Count) arquivo(s) .dmp (último: $($report.Reinicios.LatestMinidump))" } else { "$($bsod.Count) evento(s) BugCheck" }
             Write-StatusLine "CRITICO" "Tela Azul (BSOD)" $detailDump
         } else {
@@ -155,124 +187,419 @@ function Invoke-SsgticDiagnostic {
     }
 
     # 3. Bateria (Saúde real via WMI)
-    $batteries = @(Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue)
-    if ($batteries.Count -eq 0) {
-        $report.Bateria = @{ Presente = $false }
-        if (-not $Quiet) {
-            Write-StatusLine "INFO" "Bateria" "Nenhuma bateria detectada (Desktop ou driver ausente)"
-        }
-    } else {
-        $static = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1
-        $full   = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1
-        $bat    = $batteries[0]
+    try {
+        $batteries = @(Get-CimInstance Win32_Battery -ErrorAction Stop)
+        if ($batteries.Count -eq 0) {
+            $report.Bateria = @{ ConsultaOk = $true; Presente = $false }
+            if (-not $Quiet) {
+                Write-StatusLine "INFO" "Bateria" "Nenhuma bateria detectada (Desktop ou driver ausente)"
+            }
+        } else {
+            $static = Get-CimInstance -Namespace root\wmi -ClassName BatteryStaticData -ErrorAction SilentlyContinue | Select-Object -First 1
+            $full   = Get-CimInstance -Namespace root\wmi -ClassName BatteryFullChargedCapacity -ErrorAction SilentlyContinue | Select-Object -First 1
+            $bat    = $batteries[0]
 
-        $healthPct = $null
-        if ($static -and $full -and $static.DesignedCapacity -gt 0) {
-            $healthPct = [math]::Round(($full.FullChargedCapacity / $static.DesignedCapacity) * 100, 1)
-        }
+            $healthPct = $null
+            if ($static -and $full -and $static.DesignedCapacity -gt 0) {
+                $healthPct = [math]::Round(($full.FullChargedCapacity / $static.DesignedCapacity) * 100, 1)
+            }
 
-        $report.Bateria = @{
-            Presente         = $true
-            CargaAtualPct    = $bat.EstimatedChargeRemaining
-            Status           = $bat.BatteryStatus
-            DesignedCapacity = if ($static) { $static.DesignedCapacity } else { $null }
-            FullCapacity     = if ($full) { $full.FullChargedCapacity } else { $null }
-            SaudePct         = $healthPct
-        }
+            $report.Bateria = @{
+                ConsultaOk       = $true
+                Presente         = $true
+                CargaAtualPct    = $bat.EstimatedChargeRemaining
+                Status           = $bat.BatteryStatus
+                DesignedCapacity = if ($static) { $static.DesignedCapacity } else { $null }
+                FullCapacity     = if ($full) { $full.FullChargedCapacity } else { $null }
+                SaudePct         = $healthPct
+            }
 
-        if (-not $Quiet) {
-            if ($null -ne $healthPct) {
-                $batStatus = if ($healthPct -lt 50) { "CRITICO" } elseif ($healthPct -lt 75) { "ATENCAO" } else { "OK" }
-                Write-StatusLine $batStatus "Saúde da Bateria" "Saúde: $healthPct% (Atual: $($bat.EstimatedChargeRemaining)% | Design: $($static.DesignedCapacity) mWh / Full: $($full.FullChargedCapacity) mWh)"
-            } else {
-                Write-StatusLine "ATENCAO" "Saúde da Bateria" "Carga: $($bat.EstimatedChargeRemaining)% (Não foi possível ler capacidade WMI)"
+            if (-not $Quiet) {
+                if ($null -ne $healthPct) {
+                    $batStatus = if ($healthPct -lt 50) { "CRITICO" } elseif ($healthPct -lt 75) { "ATENCAO" } else { "OK" }
+                    Write-StatusLine $batStatus "Saúde da Bateria" "Saúde: $healthPct% (Atual: $($bat.EstimatedChargeRemaining)% | Design: $($static.DesignedCapacity) mWh / Full: $($full.FullChargedCapacity) mWh)"
+                } else {
+                    Write-StatusLine "ATENCAO" "Saúde da Bateria" "Carga: $($bat.EstimatedChargeRemaining)% (Não foi possível ler capacidade WMI)"
+                }
             }
         }
-    }
-
-    # 4. Discos (SMART / Saúde / Temperatura / Erros)
-    $disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue)
-    foreach ($d in $disks) {
-        $rel = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
-        $diskInfo = [ordered]@{
-            Nome       = $d.FriendlyName
-            MediaType  = $d.MediaType
-            Health     = $d.HealthStatus
-            SizeGB     = [math]::Round($d.Size / 1GB, 0)
-            TempC      = if ($rel) { $rel.Temperature } else { $null }
-            ReadErrors = if ($rel) { $rel.ReadErrorsTotal } else { $null }
-            WearPct    = if ($rel) { $rel.Wear } else { $null }
-        }
-        $report.Discos += $diskInfo
-
+    } catch {
+        $report.Bateria = @{ ConsultaOk = $false; Erro = $_.Exception.Message }
         if (-not $Quiet) {
-            $dStatus = if ($d.HealthStatus -ne "Healthy" -or ($rel -and $rel.ReadErrorsTotal -gt 0)) { "CRITICO" } elseif ($rel -and $rel.Temperature -ge 60) { "ATENCAO" } else { "OK" }
-            $extra = @()
-            if ($diskInfo.TempC) { $extra += "Temp: $($diskInfo.TempC)°C" }
-            if ($null -ne $diskInfo.ReadErrors) { $extra += "Erros Leitura: $($diskInfo.ReadErrors)" }
-            if ($null -ne $diskInfo.WearPct) { $extra += "Desgaste: $($diskInfo.WearPct)%" }
-            $extraStr = if ($extra.Count -gt 0) { " | " + ($extra -join " | ") } else { "" }
-            Write-StatusLine $dStatus "Disco ($($diskInfo.SizeGB)GB)" "$($d.FriendlyName) [$($d.HealthStatus)]$extraStr"
+            Write-StatusLine "ATENCAO" "Bateria" "Não foi possível verificar ($($_.Exception.Message))"
         }
     }
 
-    # 5. Drivers / Dispositivos PnP com erro
-    $badDevices = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.Status -ne 'OK' -and $_.Status -ne 'Unknown' })
-    $report.DriversComErro = @($badDevices | Select-Object Name, Status, InstanceId)
-    if (-not $Quiet) {
-        if ($badDevices.Count -gt 0) {
-            $names = ($badDevices | Select-Object -First 2 -ExpandProperty FriendlyName) -join "; "
-            Write-StatusLine "ATENCAO" "Drivers / Dispositivos" "$($badDevices.Count) dispositivo(s) com erro ($names)"
+    # 4. Espaço Livre por Volume (C:, D:, etc.)
+    try {
+        $vols = @(Get-CimInstance Win32_LogicalDisk -Filter "DriveType=3" -ErrorAction Stop)
+        if ($vols.Count -eq 0) {
+            if (-not $Quiet) { Write-StatusLine "ATENCAO" "Volumes / Espaço" "Não foi possível verificar volumes locais" }
         } else {
-            Write-StatusLine "OK" "Drivers / Dispositivos" "Todos os dispositivos operando normalmente"
+            foreach ($v in $vols) {
+                $totalGB = [math]::Round($v.Size / 1GB, 1)
+                $freeGB  = [math]::Round($v.FreeSpace / 1GB, 1)
+                $freePct = if ($v.Size -gt 0) { [math]::Round(($v.FreeSpace / $v.Size) * 100, 1) } else { 0 }
+                $vInfo = [ordered]@{
+                    Unidade = $v.DeviceID
+                    TotalGB = $totalGB
+                    LivreGB = $freeGB
+                    LivrePct = $freePct
+                }
+                $report.Volumes += $vInfo
+
+                if (-not $Quiet) {
+                    $vStatus = if ($freeGB -lt 10 -or $freePct -lt 10) { "CRITICO" } elseif ($freeGB -lt 20 -or $freePct -lt 15) { "ATENCAO" } else { "OK" }
+                    Write-StatusLine $vStatus "Espaço ($($v.DeviceID))" "$freeGB GB livres de $totalGB GB ($freePct% livre)"
+                }
+            }
+        }
+    } catch {
+        if (-not $Quiet) {
+            Write-StatusLine "ATENCAO" "Volumes / Espaço" "Não foi possível verificar ($($_.Exception.Message))"
         }
     }
 
-    # 6. Data/Hora & NTP
-    $w32tmOut = (w32tm /query /status 2>&1) -join "`n"
-    $ntpOk = ($LASTEXITCODE -eq 0 -and $w32tmOut -notmatch "Local CMOS Clock|Free-running")
-    $report.HoraNTP = @{
-        HoraLocal = (Get-Date -Format "dd/MM/yyyy HH:mm:ss")
-        Sincronizado = $ntpOk
-    }
-    if (-not $Quiet) {
-        $ntpStatus = if ($ntpOk) { "OK" } else { "ATENCAO" }
-        $ntpMsg = if ($ntpOk) { "Hora: $($report.HoraNTP.HoraLocal) (NTP ativo)" } else { "Hora: $($report.HoraNTP.HoraLocal) (Usando relógio local/CMOS ou serviço w32time parado)" }
-        Write-StatusLine $ntpStatus "Data / Hora (NTP)" $ntpMsg
-    }
-
-    # 7. Reinício Pendente
-    $pending = $false
-    if (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired") { $pending = $true }
-    if (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending") { $pending = $true }
-    $report.ReinicioPendente = $pending
-    if (-not $Quiet) {
-        if ($pending) {
-            Write-StatusLine "ATENCAO" "Reinício Pendente" "Há atualizações/instalações aguardando reinicialização"
+    # 5. Discos Físicos (SMART / Saúde / Temperatura / Erros)
+    try {
+        $disks = @(Get-PhysicalDisk -ErrorAction Stop)
+        if ($disks.Count -eq 0) {
+            if (-not $Quiet) { Write-StatusLine "ATENCAO" "Discos Físicos" "Nenhum disco retornado pela consulta" }
         } else {
-            Write-StatusLine "OK" "Reinício Pendente" "Nenhum reinício pendente detectado"
+            foreach ($d in $disks) {
+                $rel = $d | Get-StorageReliabilityCounter -ErrorAction SilentlyContinue
+                $diskInfo = [ordered]@{
+                    Nome       = $d.FriendlyName
+                    MediaType  = $d.MediaType
+                    Health     = $d.HealthStatus
+                    SizeGB     = [math]::Round($d.Size / 1GB, 0)
+                    TempC      = if ($rel) { $rel.Temperature } else { $null }
+                    ReadErrors = if ($rel) { $rel.ReadErrorsTotal } else { $null }
+                    WearPct    = if ($rel) { $rel.Wear } else { $null }
+                }
+                $report.Discos += $diskInfo
+
+                if (-not $Quiet) {
+                    $dStatus = if ($d.HealthStatus -ne "Healthy" -or ($rel -and $rel.ReadErrorsTotal -gt 0)) { "CRITICO" } elseif ($rel -and $rel.Temperature -ge 60) { "ATENCAO" } else { "OK" }
+                    $extra = @()
+                    if ($diskInfo.TempC) { $extra += "Temp: $($diskInfo.TempC)°C" }
+                    if ($null -ne $diskInfo.ReadErrors) { $extra += "Erros Leitura: $($diskInfo.ReadErrors)" }
+                    if ($null -ne $diskInfo.WearPct) { $extra += "Desgaste: $($diskInfo.WearPct)%" }
+                    $extraStr = if ($extra.Count -gt 0) { " | " + ($extra -join " | ") } else { "" }
+                    Write-StatusLine $dStatus "Disco ($($diskInfo.SizeGB)GB)" "$($d.FriendlyName) [$($d.HealthStatus)]$extraStr"
+                }
+            }
+        }
+    } catch {
+        if (-not $Quiet) {
+            Write-StatusLine "ATENCAO" "Discos Físicos" "Não foi possível verificar SMART ($($_.Exception.Message))"
         }
     }
 
-    # 8. Falhas recentes de Aplicativos (últimos 7 dias)
+    # 6. Drivers / Dispositivos PnP com erro
+    try {
+        $badDevices = @(Get-PnpDevice -ErrorAction Stop | Where-Object { $_.Status -ne 'OK' -and $_.Status -ne 'Unknown' })
+        $report.DriversComErro = @($badDevices | Select-Object Name, FriendlyName, Status, InstanceId)
+        if (-not $Quiet) {
+            if ($badDevices.Count -gt 0) {
+                $names = ($badDevices | Select-Object -First 2 -ExpandProperty FriendlyName) -join "; "
+                Write-StatusLine "ATENCAO" "Drivers / Dispositivos" "$($badDevices.Count) dispositivo(s) com erro ($names)"
+            } else {
+                Write-StatusLine "OK" "Drivers / Dispositivos" "Todos os dispositivos operando normalmente"
+            }
+        }
+    } catch {
+        $report.DriversComErro = $null
+        if (-not $Quiet) {
+            Write-StatusLine "ATENCAO" "Drivers / Dispositivos" "Não foi possível verificar dispositivos PnP"
+        }
+    }
+
+    # 7. Data/Hora & NTP
+    try {
+        $w32tmOut = (w32tm /query /status 2>&1) -join "`n"
+        if ($LASTEXITCODE -ne 0) {
+            $report.HoraNTP = @{ ConsultaOk = $false; HoraLocal = (Get-Date -Format "dd/MM/yyyy HH:mm:ss"); Sincronizado = $false }
+            if (-not $Quiet) { Write-StatusLine "ATENCAO" "Data / Hora (NTP)" "Não foi possível consultar w32tm (serviço w32time parado?)" }
+        } else {
+            $ntpOk = ($w32tmOut -notmatch "Local CMOS Clock|Free-running")
+            $report.HoraNTP = @{ ConsultaOk = $true; HoraLocal = (Get-Date -Format "dd/MM/yyyy HH:mm:ss"); Sincronizado = $ntpOk }
+            if (-not $Quiet) {
+                $ntpStatus = if ($ntpOk) { "OK" } else { "ATENCAO" }
+                $ntpMsg = if ($ntpOk) { "Hora: $($report.HoraNTP.HoraLocal) (NTP ativo)" } else { "Hora: $($report.HoraNTP.HoraLocal) (Usando relógio local/CMOS)" }
+                Write-StatusLine $ntpStatus "Data / Hora (NTP)" $ntpMsg
+            }
+        }
+    } catch {
+        if (-not $Quiet) { Write-StatusLine "ATENCAO" "Data / Hora (NTP)" "Não foi possível verificar" }
+    }
+
+    # 8. Reinício Pendente
+    try {
+        $pending = $false
+        if (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired") { $pending = $true }
+        if (Test-Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending") { $pending = $true }
+        $report.ReinicioPendente = $pending
+        if (-not $Quiet) {
+            if ($pending) {
+                Write-StatusLine "ATENCAO" "Reinício Pendente" "Há atualizações/instalações aguardando reinicialização"
+            } else {
+                Write-StatusLine "OK" "Reinício Pendente" "Nenhum reinício pendente detectado"
+            }
+        }
+    } catch {
+        $report.ReinicioPendente = $null
+        if (-not $Quiet) { Write-StatusLine "ATENCAO" "Reinício Pendente" "Não foi possível verificar Registro" }
+    }
+
+    # 9. Falhas recentes de Aplicativos (últimos 7 dias)
     $appSince = (Get-Date).AddDays(-7)
-    $appErrs = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1002; StartTime=$appSince} -ErrorAction SilentlyContinue)
-    $report.ErrosApps = @($appErrs | Select-Object -First 10 | ForEach-Object {
-        @{ Hora = $_.TimeCreated.ToString("dd/MM HH:mm"); Id = $_.Id; Msg = ($_.Message -split "`n")[0] }
-    })
-    if (-not $Quiet) {
-        if ($appErrs.Count -gt 10) {
-            Write-StatusLine "ATENCAO" "Falhas de Apps (7d)" "$($appErrs.Count) travamentos/erros de aplicativos registrados"
-        } elseif ($appErrs.Count -gt 0) {
-            Write-StatusLine "INFO" "Falhas de Apps (7d)" "$($appErrs.Count) evento(s) registrado(s)"
-        } else {
-            Write-StatusLine "OK" "Falhas de Apps (7d)" "Nenhuma falha crítica de aplicativo"
+    try {
+        $appErrs = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1002; StartTime=$appSince} -ErrorAction Stop)
+        $report.ErrosApps = @($appErrs | Select-Object -First 10 | ForEach-Object {
+            @{ Hora = $_.TimeCreated.ToString("dd/MM HH:mm"); Id = $_.Id; Msg = ($_.Message -split "`n")[0] }
+        })
+        if (-not $Quiet) {
+            if ($appErrs.Count -gt 10) {
+                Write-StatusLine "ATENCAO" "Falhas de Apps (7d)" "$($appErrs.Count) travamentos/erros de aplicativos registrados"
+            } elseif ($appErrs.Count -gt 0) {
+                Write-StatusLine "INFO" "Falhas de Apps (7d)" "$($appErrs.Count) evento(s) registrado(s)"
+            } else {
+                Write-StatusLine "OK" "Falhas de Apps (7d)" "Nenhuma falha crítica de aplicativo"
+            }
         }
-        Write-Host "===============================================================" -ForegroundColor Cyan
+    } catch {
+        if ($_.Exception.Message -match "No events were found|Nenhum evento encontrado") {
+            $report.ErrosApps = @()
+            if (-not $Quiet) { Write-StatusLine "OK" "Falhas de Apps (7d)" "Nenhuma falha crítica de aplicativo" }
+        } else {
+            $report.ErrosApps = $null
+            if (-not $Quiet) { Write-StatusLine "ATENCAO" "Falhas de Apps (7d)" "Não foi possível verificar o log Application" }
+        }
+    }
+
+    if (-not $Quiet) {
+        Write-Host "===================================================================" -ForegroundColor Cyan
     }
 
     $Script:LastDiagnosticReport = $report
     return $report
+}
+
+function Invoke-SsgticNetworkDiagnostic {
+    param(
+        [string]$TargetHost = "lobbytech.com.br"
+    )
+
+    Write-Host "`n=== DIAGNÓSTICO DE REDE POR ETAPAS ===" -ForegroundColor Cyan
+    $custom = Read-Host "Destino HTTPS de teste [Enter para usar: $TargetHost]"
+    if (-not [string]::IsNullOrWhiteSpace($custom)) {
+        $TargetHost = $custom.Trim() -replace '^https?://', '' -replace '/.*$', ''
+    }
+
+    Write-SsgticLog "Iniciando diagnóstico de rede para destino: $TargetHost"
+
+    $netResult = [ordered]@{
+        DestinoTeste   = $TargetHost
+        Adaptador      = $null
+        IPv4           = $null
+        Gateway        = $null
+        GatewayPingOk  = $false
+        DNSServers     = @()
+        DNSResolveOk   = $false
+        HttpsOk        = $false
+        Diagnostico    = ""
+    }
+
+    # Etapa 1: Adaptador, IP, Gateway e DNS
+    try {
+        $ipCfg = Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.IPv4DefaultGateway -ne $null -and $_.NetAdapter.Status -eq 'Up' } | Select-Object -First 1
+        if (-not $ipCfg) {
+            $ipCfg = Get-NetIPConfiguration -ErrorAction Stop | Where-Object { $_.IPv4Address -ne $null } | Select-Object -First 1
+        }
+    } catch {
+        $ipCfg = $null
+    }
+
+    if (-not $ipCfg) {
+        $netResult.Diagnostico = "Nenhum adaptador com IPv4 ativo encontrado. Verifique cabo, Wi-Fi ou driver de rede."
+        Write-StatusLine "CRITICO" "1. Interface/IP" $netResult.Diagnostico
+        if ($Script:LastDiagnosticReport) { $Script:LastDiagnosticReport.Rede = $netResult }
+        return $netResult
+    }
+
+    $netResult.Adaptador  = $ipCfg.InterfaceAlias
+    $netResult.IPv4       = ($ipCfg.IPv4Address | Select-Object -First 1).IPAddress
+    $netResult.Gateway    = ($ipCfg.IPv4DefaultGateway | Select-Object -First 1).NextHop
+    $netResult.DNSServers = @($ipCfg.DNSServer | Where-Object { $_.AddressFamily -eq 2 } | Select-Object -ExpandProperty ServerAddresses)
+
+    Write-StatusLine "OK" "1. Adaptador / IP" "$($netResult.Adaptador) | IP: $($netResult.IPv4)"
+
+    # Etapa 2: Gateway
+    if (-not $netResult.Gateway) {
+        $netResult.Diagnostico = "IP configurado ($($netResult.IPv4)), mas sem Gateway padrão. Confira DHCP ou configuração manual de rede."
+        Write-StatusLine "CRITICO" "2. Gateway" $netResult.Diagnostico
+        if ($Script:LastDiagnosticReport) { $Script:LastDiagnosticReport.Rede = $netResult }
+        return $netResult
+    }
+
+    try {
+        $netResult.GatewayPingOk = Test-Connection -ComputerName $netResult.Gateway -Count 1 -Quiet -ErrorAction Stop
+    } catch {
+        $netResult.GatewayPingOk = $false
+    }
+
+    if ($netResult.GatewayPingOk) {
+        Write-StatusLine "OK" "2. Gateway" "Gateway $($netResult.Gateway) respondeu ao ping"
+    } else {
+        Write-StatusLine "ATENCAO" "2. Gateway" "Gateway $($netResult.Gateway) não respondeu ao ping (pode bloquear ICMP ou estar fora)"
+    }
+
+    # Etapa 3: Resolução DNS
+    $dnsStr = if ($netResult.DNSServers.Count -gt 0) { $netResult.DNSServers -join ", " } else { "Nenhum" }
+    try {
+        $resolved = Resolve-DnsName -Name $TargetHost -Type A -ErrorAction Stop | Select-Object -First 1
+        if ($resolved) {
+            $netResult.DNSResolveOk = $true
+            Write-StatusLine "OK" "3. Resolução DNS" "$TargetHost resolvido para $($resolved.IPAddress) (DNS: $dnsStr)"
+        }
+    } catch {
+        $netResult.DNSResolveOk = $false
+        Write-StatusLine "CRITICO" "3. Resolução DNS" "Falha ao resolver $TargetHost usando DNS ($dnsStr)"
+    }
+
+    # Etapa 4: Conexão HTTPS
+    if ($netResult.DNSResolveOk) {
+        try {
+            $resp = Invoke-WebRequest -Uri "https://$TargetHost" -Method Head -UseBasicParsing -TimeoutSec 8 -ErrorAction Stop
+            $netResult.HttpsOk = $true
+            Write-StatusLine "OK" "4. Conexão HTTPS" "https://$TargetHost acessível (HTTP $($resp.StatusCode))"
+        } catch {
+            if ($_.Exception.Response) {
+                $code = [int]$_.Exception.Response.StatusCode
+                $netResult.HttpsOk = $true
+                Write-StatusLine "OK" "4. Conexão HTTPS" "https://$TargetHost respondeu (HTTP $code)"
+            } else {
+                $netResult.HttpsOk = $false
+                Write-StatusLine "CRITICO" "4. Conexão HTTPS" "Falha na conexão HTTPS com $TargetHost ($($_.Exception.Message))"
+            }
+        }
+    } else {
+        Write-StatusLine "INFO" "4. Conexão HTTPS" "Teste HTTPS pulado porque o DNS não resolveu o destino"
+    }
+
+    # Conclusão diagnóstica acionável
+    if ($netResult.GatewayPingOk -and -not $netResult.DNSResolveOk) {
+        $netResult.Diagnostico = "Gateway responde, mas o DNS configurado ($dnsStr) não resolveu o endereço de teste ($TargetHost). Confira o DNS do adaptador antes de resetar a rede."
+    } elseif (-not $netResult.GatewayPingOk -and -not $netResult.DNSResolveOk) {
+        $netResult.Diagnostico = "Sem resposta do gateway ($($netResult.Gateway)) e falha no DNS. Verifique conexão física/Wi-Fi, VLAN ou considere resetar a rede."
+    } elseif ($netResult.DNSResolveOk -and -not $netResult.HttpsOk) {
+        $netResult.Diagnostico = "DNS resolveu $TargetHost, mas a conexão HTTPS falhou. Verifique proxy, firewall, data/hora do sistema ou bloqueio na porta 443."
+    } else {
+        $netResult.Diagnostico = "Rede operacional até https://$TargetHost (IP, Gateway, DNS e HTTPS OK)."
+    }
+
+    Write-Host "`n[Parecer de Rede]: $($netResult.Diagnostico)" -ForegroundColor Yellow
+    if ($Script:LastDiagnosticReport) { $Script:LastDiagnosticReport.Rede = $netResult }
+    return $netResult
+}
+
+function New-SsgticTicketSummary {
+    if (-not $Script:LastDiagnosticReport) {
+        Invoke-SsgticDiagnostic -Quiet | Out-Null
+    }
+    $r = $Script:LastDiagnosticReport
+
+    $anonAnswer = Read-Host "`nOmitir usuário, nome da máquina e serial no resumo? [S/N]"
+    $anon = ($anonAnswer -match '^[SsYy]')
+
+    $evidencias = @()
+    $proximosPassos = @()
+
+    # Espaço em disco
+    foreach ($v in $r.Volumes) {
+        if ($v.LivreGB -lt 10 -or $v.LivrePct -lt 10) {
+            $evidencias += "$($v.Unidade) com $($v.LivreGB) GB livres ($($v.LivrePct)%)."
+            $proximosPassos += "liberar espaço em $($v.Unidade)"
+        }
+    }
+
+    # Reinícios & BSOD
+    if (-not $r.Reinicios.ConsultaEventosOk) {
+        $evidencias += "Não foi possível consultar eventos de reinício."
+    } elseif ($r.Reinicios.KernelPower41Count -gt 0) {
+        $evidencias += "$($r.Reinicios.KernelPower41Count) evento(s) Kernel-Power 41 em 14 dias."
+        $proximosPassos += "confirmar quando os reinícios começaram e checar energia/bateria/drivers"
+    } elseif ($r.Reinicios.Unexpected6008Count -gt 0) {
+        $evidencias += "$($r.Reinicios.Unexpected6008Count) desligamento(s) inesperado(s) em 14 dias."
+    }
+
+    if ($r.Reinicios.MinidumpCount -gt 0) {
+        $evidencias += "$($r.Reinicios.MinidumpCount) Minidump(s) de Tela Azul encontrado(s)."
+        $proximosPassos += "analisar Minidumps e atualizar drivers críticos"
+    }
+
+    # Bateria
+    if ($r.Bateria.Presente -and $null -ne $r.Bateria.SaudePct -and $r.Bateria.SaudePct -lt 60) {
+        $evidencias += "Bateria com $($r.Bateria.SaudePct)% da capacidade original."
+        $proximosPassos += "avaliar substituição da bateria"
+    }
+
+    # Discos físicos
+    foreach ($d in $r.Discos) {
+        if ($d.Health -ne "Healthy" -or ($null -ne $d.ReadErrors -and $d.ReadErrors -gt 0)) {
+            $evidencias += "Disco $($d.Nome) com alerta SMART ($($d.Health))."
+            $proximosPassos += "fazer backup imediato e testar/substituir disco"
+        }
+    }
+
+    # Drivers
+    if ($null -ne $r.DriversComErro -and $r.DriversComErro.Count -gt 0) {
+        $evidencias += "$($r.DriversComErro.Count) dispositivo(s) com erro no Gerenciador."
+        $proximosPassos += "reinstalar driver dos dispositivos com falha"
+    }
+
+    # Reinício pendente
+    if ($r.ReinicioPendente -eq $true) {
+        $evidencias += "Reinício pendente detectado."
+        $proximosPassos += "reiniciar o equipamento antes de novos testes"
+    } elseif ($r.ReinicioPendente -eq $false) {
+        $evidencias += "Sem reinício pendente detectado."
+    }
+
+    # Rede (se já executada)
+    if ($r.Rede -and $r.Rede.Diagnostico) {
+        $evidencias += "Rede: $($r.Rede.Diagnostico)"
+    }
+
+    if ($evidencias.Count -eq 0) {
+        $evidencias += "Nenhuma anomalia crítica detectada no Raio-X."
+    }
+    if ($proximosPassos.Count -eq 0) {
+        $proximosPassos += "validar sintomas diretamente com o usuário"
+    }
+
+    $header = if ($anon) {
+        "[SSGTIC Raio-X v$($r.Versao) | $($r.Timestamp)]"
+    } else {
+        "[SSGTIC Raio-X v$($r.Versao) | Máquina: $($r.Hostname) | Usuário: $($r.Usuario) | S/N: $($r.Sistema.Serial)]"
+    }
+
+    $summary = "$header`n" +
+               "Evidências: " + ($evidencias -join " ") + "`n" +
+               "Próximo passo: " + (($proximosPassos | Select-Object -Unique) -join "; ") + "."
+
+    Write-Host "`n--- RESUMO PARA CHAMADO ---" -ForegroundColor Cyan
+    Write-Host $summary -ForegroundColor White
+    Write-Host "---------------------------" -ForegroundColor Cyan
+
+    try {
+        Set-Clipboard -Value $summary -ErrorAction Stop
+        Write-Host "Resumo copiado para a área de transferência (Ctrl+V no chamado)!" -ForegroundColor Green
+    } catch {
+        Write-Host "Não foi possível copiar automaticamente; selecione e copie o texto acima." -ForegroundColor Yellow
+    }
+    Write-SsgticLog "Resumo de chamado gerado (anonimizado=$anon)"
 }
 
 function Show-DiagnosticDetails {
@@ -287,12 +614,12 @@ function Show-DiagnosticDetails {
         $r.Reinicios.KernelPower41Dates | ForEach-Object { Write-Host "  - $_" }
     }
 
-    if ($r.DriversComErro.Count -gt 0) {
+    if ($r.DriversComErro -and $r.DriversComErro.Count -gt 0) {
         Write-Host "`n[Dispositivos com erro no Gerenciador]:" -ForegroundColor Yellow
         $r.DriversComErro | Format-Table -AutoSize
     }
 
-    if ($r.ErrosApps.Count -gt 0) {
+    if ($r.ErrosApps -and $r.ErrosApps.Count -gt 0) {
         Write-Host "`n[Últimas falhas de aplicativos]:" -ForegroundColor Yellow
         $r.ErrosApps | Select-Object -First 5 | ForEach-Object {
             Write-Host "  [$($_.Hora)] (ID $($_.Id)) $($_.Msg)"
@@ -315,74 +642,136 @@ function Export-SsgticReport {
 # --- END: src/01-Diagnostico.ps1 ---
 
 # --- BEGIN: src/02-Limpeza.ps1 ---
-function Invoke-SsgticCleanup {
-    Write-Host "`n=== LIMPEZA SEGURA DO SISTEMA ===" -ForegroundColor Cyan
-    Write-SsgticLog "Iniciando limpeza do sistema"
+function Get-FolderSizeBytes {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return 0 }
+    try {
+        $sum = (Get-ChildItem -Path $Path -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+        if ($null -eq $sum) { return 0 }
+        return [int64]$sum
+    } catch {
+        return 0
+    }
+}
 
-    $targets = @(
-        @{ Name = "Temp do Usuário ($env:TEMP)"; Path = "$env:TEMP\*" },
-        @{ Name = "Temp do Windows (C:\Windows\Temp)"; Path = "C:\Windows\Temp\*" }
+function Clear-FolderWithReport {
+    param(
+        [string]$Label,
+        [string]$Path
     )
 
-    foreach ($t in $targets) {
-        Write-Host "Limpando $($t.Name)..." -ForegroundColor Yellow
+    if (-not (Test-Path $Path)) {
+        Write-StatusLine "INFO" $Label "Pasta não encontrada ($Path)"
+        return [pscustomobject]@{ Before = 0; Recovered = 0; Failed = 0 }
+    }
+
+    $beforeBytes = Get-FolderSizeBytes -Path $Path
+    $failedCount = 0
+
+    $items = Get-ChildItem -Path $Path -Force -ErrorAction SilentlyContinue
+    foreach ($item in $items) {
         try {
-            Remove-Item -Path $t.Path -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Host "  -> Concluído." -ForegroundColor Green
+            Remove-Item -Path $item.FullName -Recurse -Force -ErrorAction Stop
         } catch {
-            Write-Host "  -> Alguns arquivos em uso foram mantidos." -ForegroundColor DarkYellow
+            $failedCount++
         }
     }
 
-    if (Test-IsAdmin) {
-        Write-Host "Limpando cache do Windows Update..." -ForegroundColor Yellow
-        try {
-            Stop-Service -Name wuauserv -Force -ErrorAction SilentlyContinue
-            Remove-Item -Path "C:\Windows\SoftwareDistribution\Download\*" -Recurse -Force -ErrorAction SilentlyContinue
-            Start-Service -Name wuauserv -ErrorAction SilentlyContinue
-            Write-Host "  -> Cache do Windows Update limpo." -ForegroundColor Green
-        } catch {
-            Write-Host "  -> Erro ao limpar cache do Windows Update: $_" -ForegroundColor Red
-        }
+    $afterBytes = Get-FolderSizeBytes -Path $Path
+    $recoveredBytes = [math]::Max(0, $beforeBytes - $afterBytes)
+    $beforeMB = [math]::Round($beforeBytes / 1MB, 1)
+    $recMB    = [math]::Round($recoveredBytes / 1MB, 1)
+
+    if ($failedCount -gt 0) {
+        Write-StatusLine "ATENCAO" $Label "Estimado: $beforeMB MB | Recuperado: $recMB MB | $failedCount item(ns) em uso/bloqueado(s)"
     } else {
-        Write-Host "Pulando cache do Windows Update (requer Administrador)." -ForegroundColor DarkYellow
+        Write-StatusLine "OK" $Label "Estimado: $beforeMB MB | Recuperado: $recMB MB | Sem falhas"
     }
 
-    Write-Host "Esvaziando Lixeira..." -ForegroundColor Yellow
-    try {
-        Clear-RecycleBin -Force -ErrorAction SilentlyContinue
-        Write-Host "  -> Lixeira limpa." -ForegroundColor Green
-    } catch {}
+    return [pscustomobject]@{ Before = $beforeBytes; Recovered = $recoveredBytes; Failed = $failedCount }
+}
 
-    Write-SsgticLog "Limpeza concluída"
-    Write-Host "Limpeza finalizada!" -ForegroundColor Cyan
+function Invoke-SsgticCleanup {
+    Write-Host "`n=== LIMPEZA COM PRÉVIA E RESULTADO REAL ===" -ForegroundColor Cyan
+    Write-SsgticLog "Calculando prévia de limpeza"
+
+    $userTempEst = [math]::Round((Get-FolderSizeBytes -Path $env:TEMP) / 1MB, 1)
+    $winTempEst  = [math]::Round((Get-FolderSizeBytes -Path "C:\Windows\Temp") / 1MB, 1)
+    $wuPath      = "C:\Windows\SoftwareDistribution\Download"
+    $wuEst       = [math]::Round((Get-FolderSizeBytes -Path $wuPath) / 1MB, 1)
+
+    Write-Host "Prévia estimada:" -ForegroundColor White
+    Write-Host "  - Temp do Usuário ($env:TEMP) : $userTempEst MB" -ForegroundColor Gray
+    Write-Host "  - Temp do Windows (C:\Windows\Temp) : $winTempEst MB" -ForegroundColor Gray
+    Write-Host "  - Cache Windows Update : $wuEst MB" -ForegroundColor Gray
+
+    $confirmTemp = Read-Host "`nLimpar pastas Temp (Usuário + Windows)? [S/N]"
+    $confirmWU   = Read-Host "Limpar cache do Windows Update (requer Admin)? [S/N]"
+    $confirmBin  = Read-Host "Esvaziar Lixeira? [S/N]"
+
+    $totalRecovered = [int64]0
+    $totalFailed    = 0
+
+    if ($confirmTemp -match '^[SsYy]') {
+        $r1 = Clear-FolderWithReport -Label "Temp Usuário" -Path $env:TEMP
+        $r2 = Clear-FolderWithReport -Label "Temp Windows" -Path "C:\Windows\Temp"
+        $totalRecovered += ($r1.Recovered + $r2.Recovered)
+        $totalFailed    += ($r1.Failed + $r2.Failed)
+    }
+
+    if ($confirmWU -match '^[SsYy]') {
+        if (-not (Test-IsAdmin)) {
+            Write-StatusLine "ATENCAO" "Windows Update" "Não executado: requer privilégios de Administrador"
+            $totalFailed++
+        } else {
+            try {
+                Stop-Service -Name wuauserv -Force -ErrorAction Stop
+                $r3 = Clear-FolderWithReport -Label "Cache WinUpdate" -Path $wuPath
+                $totalRecovered += $r3.Recovered
+                $totalFailed    += $r3.Failed
+                Start-Service -Name wuauserv -ErrorAction SilentlyContinue
+            } catch {
+                Write-StatusLine "CRITICO" "Windows Update" "Falha ao parar serviço wuauserv: $($_.Exception.Message)"
+                $totalFailed++
+            }
+        }
+    }
+
+    if ($confirmBin -match '^[SsYy]') {
+        try {
+            Clear-RecycleBin -Force -ErrorAction Stop
+            Write-StatusLine "OK" "Lixeira" "Lixeira esvaziada com sucesso"
+        } catch {
+            Write-StatusLine "ATENCAO" "Lixeira" "Falha ou cancelamento ao esvaziar Lixeira: $($_.Exception.Message)"
+            $totalFailed++
+        }
+    }
+
+    $totalMB = [math]::Round($totalRecovered / 1MB, 1)
+    Write-Host "`nResumo da Limpeza: $totalMB MB recuperados (pastas medidas) | Ocorrências/falhas: $totalFailed" -ForegroundColor Cyan
+    Write-SsgticLog "Limpeza concluída: $totalMB MB recuperados, $totalFailed falhas"
 }
 
 # --- END: src/02-Limpeza.ps1 ---
 
 # --- BEGIN: src/03-Correcoes.ps1 ---
 function Invoke-SsgticFixes {
-    if (-not (Test-IsAdmin)) {
-        Write-Host "`n[ERRO] As correções de sistema exigem PowerShell como Administrador." -ForegroundColor Red
-        return
-    }
-
     Write-Host "`n=== CORREÇÕES AUTOMÁTICAS - SSGTIC ===" -ForegroundColor Cyan
-    Write-Host "1. Reparar Imagem e Arquivos do Windows (DISM + SFC /scannow)"
-    Write-Host "2. Resetar Rede (FlushDNS + Winsock + IP)"
-    Write-Host "3. Resetar Spooler de Impressão"
-    Write-Host "4. Sincronizar Hora (w32tm /resync) + GPUpdate"
+    Write-Host "1. Diagnóstico de Rede por etapas (recomendado antes de resetar)"
+    Write-Host "2. Resetar Rede (FlushDNS + Winsock + IP) [Requer Admin]"
+    Write-Host "3. Reparar Imagem e Arquivos do Windows (DISM + SFC /scannow) [Requer Admin]"
+    Write-Host "4. Resetar Spooler de Impressão [Requer Admin]"
+    Write-Host "5. Sincronizar Hora (w32tm /resync) + GPUpdate [Requer Admin]"
     Write-Host "0. Voltar"
     $op = Read-Host "`nEscolha uma opção"
 
+    if ($op -in @("2", "3", "4", "5") -and -not (Test-IsAdmin)) {
+        Write-Host "`n[ERRO] Esta correção exige PowerShell como Administrador." -ForegroundColor Red
+        return
+    }
+
     switch ($op) {
-        "1" {
-            Write-SsgticLog "Executando DISM RestoreHealth e SFC /scannow"
-            Write-Host "Executando DISM /Online /Cleanup-Image /RestoreHealth..." -ForegroundColor Yellow
-            DISM.exe /Online /Cleanup-Image /RestoreHealth
-            Write-Host "`nExecutando sfc /scannow..." -ForegroundColor Yellow
-            sfc.exe /scannow
-        }
+        "1" { Invoke-SsgticNetworkDiagnostic | Out-Null }
         "2" {
             Write-SsgticLog "Executando reset de rede"
             ipconfig /flushdns
@@ -391,13 +780,20 @@ function Invoke-SsgticFixes {
             Write-Host "Reset de rede concluído. Recomenda-se reiniciar o computador." -ForegroundColor Green
         }
         "3" {
+            Write-SsgticLog "Executando DISM RestoreHealth e SFC /scannow"
+            Write-Host "Executando DISM /Online /Cleanup-Image /RestoreHealth..." -ForegroundColor Yellow
+            DISM.exe /Online /Cleanup-Image /RestoreHealth
+            Write-Host "`nExecutando sfc /scannow..." -ForegroundColor Yellow
+            sfc.exe /scannow
+        }
+        "4" {
             Write-SsgticLog "Resetando spooler de impressão"
             Stop-Service -Name Spooler -Force -ErrorAction SilentlyContinue
             Remove-Item -Path "C:\Windows\System32\spool\PRINTERS\*" -Force -ErrorAction SilentlyContinue
             Start-Service -Name Spooler -ErrorAction SilentlyContinue
             Write-Host "Spooler de impressão reiniciado e fila limpa." -ForegroundColor Green
         }
-        "4" {
+        "5" {
             Write-SsgticLog "Sincronizando hora e aplicando GPO"
             Start-Service -Name w32time -ErrorAction SilentlyContinue
             w32tm /resync /force
@@ -418,18 +814,22 @@ function Start-SsgticMenu {
     while ($true) {
         Write-Host "`n--- MENU SSGTIC TOOLKIT (v$Script:SsgticVersion) ---" -ForegroundColor Cyan
         Write-Host "1. Rodar Raio-X / Diagnóstico novamente"
-        Write-Host "2. Ver detalhes dos erros encontrados (Logs / Drivers / Apps)"
-        Write-Host "3. Gerar Relatório Detalhado de Bateria (HTML)"
-        Write-Host "4. Executar Limpeza Segura (Temp, Lixeira, Cache Update)"
-        Write-Host "5. Correções de Sistema (SFC, DISM, Rede, Spooler, Hora)"
-        Write-Host "6. Exportar Diagnóstico em JSON ($Script:LogDir)"
+        Write-Host "2. Diagnóstico de Rede por etapas (IP, Gateway, DNS, HTTPS)"
+        Write-Host "3. Copiar Resumo para Chamado (com opção de omitir identificadores)"
+        Write-Host "4. Ver detalhes dos erros encontrados (Logs / Drivers / Apps)"
+        Write-Host "5. Gerar Relatório Detalhado de Bateria (HTML)"
+        Write-Host "6. Limpeza Segura (prévia, escolhas separadas e resultado real)"
+        Write-Host "7. Correções de Sistema (Rede, SFC/DISM, Spooler, Hora)"
+        Write-Host "8. Exportar Diagnóstico em JSON ($Script:LogDir)"
         Write-Host "0. Sair"
 
         $choice = Read-Host "`nDigite a opção"
         switch ($choice) {
             "1" { Invoke-SsgticDiagnostic | Out-Null }
-            "2" { Show-DiagnosticDetails }
-            "3" {
+            "2" { Invoke-SsgticNetworkDiagnostic | Out-Null; Pause }
+            "3" { New-SsgticTicketSummary; Pause }
+            "4" { Show-DiagnosticDetails }
+            "5" {
                 $batPath = Join-Path $Script:LogDir "battery_report_$($env:COMPUTERNAME).html"
                 powercfg /batteryreport /output "$batPath"
                 if (Test-Path $batPath) {
@@ -437,9 +837,9 @@ function Start-SsgticMenu {
                     Start-Process $batPath
                 }
             }
-            "4" { Invoke-SsgticCleanup; Pause }
-            "5" { Invoke-SsgticFixes; Pause }
-            "6" { Export-SsgticReport; Pause }
+            "6" { Invoke-SsgticCleanup; Pause }
+            "7" { Invoke-SsgticFixes; Pause }
+            "8" { Export-SsgticReport; Pause }
             "0" { Write-Host "Encerrando SSGTIC Toolkit." -ForegroundColor Cyan; return }
             default { Write-Host "Opção inválida." -ForegroundColor Red }
         }

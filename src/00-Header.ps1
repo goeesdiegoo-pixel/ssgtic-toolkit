@@ -7,7 +7,7 @@
 
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$Script:SsgticVersion = "1.0.0"
+$Script:SsgticVersion = "1.1.0"
 $Script:LogDir = "C:\SSGTIC\Logs"
 
 if (-not (Test-Path $Script:LogDir)) {

@@ -1,42 +1,109 @@
-function Invoke-SsgticCleanup {
-    Write-Host "`n=== LIMPEZA SEGURA DO SISTEMA ===" -ForegroundColor Cyan
-    Write-SsgticLog "Iniciando limpeza do sistema"
+function Get-FolderSizeBytes {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) { return 0 }
+    try {
+        $sum = (Get-ChildItem -Path $Path -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum
+        if ($null -eq $sum) { return 0 }
+        return [int64]$sum
+    } catch {
+        return 0
+    }
+}
 
-    $targets = @(
-        @{ Name = "Temp do Usuário ($env:TEMP)"; Path = "$env:TEMP\*" },
-        @{ Name = "Temp do Windows (C:\Windows\Temp)"; Path = "C:\Windows\Temp\*" }
+function Clear-FolderWithReport {
+    param(
+        [string]$Label,
+        [string]$Path
     )
 
-    foreach ($t in $targets) {
-        Write-Host "Limpando $($t.Name)..." -ForegroundColor Yellow
+    if (-not (Test-Path $Path)) {
+        Write-StatusLine "INFO" $Label "Pasta não encontrada ($Path)"
+        return [pscustomobject]@{ Before = 0; Recovered = 0; Failed = 0 }
+    }
+
+    $beforeBytes = Get-FolderSizeBytes -Path $Path
+    $failedCount = 0
+
+    $items = Get-ChildItem -Path $Path -Force -ErrorAction SilentlyContinue
+    foreach ($item in $items) {
         try {
-            Remove-Item -Path $t.Path -Recurse -Force -ErrorAction SilentlyContinue
-            Write-Host "  -> Concluído." -ForegroundColor Green
+            Remove-Item -Path $item.FullName -Recurse -Force -ErrorAction Stop
         } catch {
-            Write-Host "  -> Alguns arquivos em uso foram mantidos." -ForegroundColor DarkYellow
+            $failedCount++
         }
     }
 
-    if (Test-IsAdmin) {
-        Write-Host "Limpando cache do Windows Update..." -ForegroundColor Yellow
-        try {
-            Stop-Service -Name wuauserv -Force -ErrorAction SilentlyContinue
-            Remove-Item -Path "C:\Windows\SoftwareDistribution\Download\*" -Recurse -Force -ErrorAction SilentlyContinue
-            Start-Service -Name wuauserv -ErrorAction SilentlyContinue
-            Write-Host "  -> Cache do Windows Update limpo." -ForegroundColor Green
-        } catch {
-            Write-Host "  -> Erro ao limpar cache do Windows Update: $_" -ForegroundColor Red
-        }
+    $afterBytes = Get-FolderSizeBytes -Path $Path
+    $recoveredBytes = [math]::Max(0, $beforeBytes - $afterBytes)
+    $beforeMB = [math]::Round($beforeBytes / 1MB, 1)
+    $recMB    = [math]::Round($recoveredBytes / 1MB, 1)
+
+    if ($failedCount -gt 0) {
+        Write-StatusLine "ATENCAO" $Label "Estimado: $beforeMB MB | Recuperado: $recMB MB | $failedCount item(ns) em uso/bloqueado(s)"
     } else {
-        Write-Host "Pulando cache do Windows Update (requer Administrador)." -ForegroundColor DarkYellow
+        Write-StatusLine "OK" $Label "Estimado: $beforeMB MB | Recuperado: $recMB MB | Sem falhas"
     }
 
-    Write-Host "Esvaziando Lixeira..." -ForegroundColor Yellow
-    try {
-        Clear-RecycleBin -Force -ErrorAction SilentlyContinue
-        Write-Host "  -> Lixeira limpa." -ForegroundColor Green
-    } catch {}
+    return [pscustomobject]@{ Before = $beforeBytes; Recovered = $recoveredBytes; Failed = $failedCount }
+}
 
-    Write-SsgticLog "Limpeza concluída"
-    Write-Host "Limpeza finalizada!" -ForegroundColor Cyan
+function Invoke-SsgticCleanup {
+    Write-Host "`n=== LIMPEZA COM PRÉVIA E RESULTADO REAL ===" -ForegroundColor Cyan
+    Write-SsgticLog "Calculando prévia de limpeza"
+
+    $userTempEst = [math]::Round((Get-FolderSizeBytes -Path $env:TEMP) / 1MB, 1)
+    $winTempEst  = [math]::Round((Get-FolderSizeBytes -Path "C:\Windows\Temp") / 1MB, 1)
+    $wuPath      = "C:\Windows\SoftwareDistribution\Download"
+    $wuEst       = [math]::Round((Get-FolderSizeBytes -Path $wuPath) / 1MB, 1)
+
+    Write-Host "Prévia estimada:" -ForegroundColor White
+    Write-Host "  - Temp do Usuário ($env:TEMP) : $userTempEst MB" -ForegroundColor Gray
+    Write-Host "  - Temp do Windows (C:\Windows\Temp) : $winTempEst MB" -ForegroundColor Gray
+    Write-Host "  - Cache Windows Update : $wuEst MB" -ForegroundColor Gray
+
+    $confirmTemp = Read-Host "`nLimpar pastas Temp (Usuário + Windows)? [S/N]"
+    $confirmWU   = Read-Host "Limpar cache do Windows Update (requer Admin)? [S/N]"
+    $confirmBin  = Read-Host "Esvaziar Lixeira? [S/N]"
+
+    $totalRecovered = [int64]0
+    $totalFailed    = 0
+
+    if ($confirmTemp -match '^[SsYy]') {
+        $r1 = Clear-FolderWithReport -Label "Temp Usuário" -Path $env:TEMP
+        $r2 = Clear-FolderWithReport -Label "Temp Windows" -Path "C:\Windows\Temp"
+        $totalRecovered += ($r1.Recovered + $r2.Recovered)
+        $totalFailed    += ($r1.Failed + $r2.Failed)
+    }
+
+    if ($confirmWU -match '^[SsYy]') {
+        if (-not (Test-IsAdmin)) {
+            Write-StatusLine "ATENCAO" "Windows Update" "Não executado: requer privilégios de Administrador"
+            $totalFailed++
+        } else {
+            try {
+                Stop-Service -Name wuauserv -Force -ErrorAction Stop
+                $r3 = Clear-FolderWithReport -Label "Cache WinUpdate" -Path $wuPath
+                $totalRecovered += $r3.Recovered
+                $totalFailed    += $r3.Failed
+                Start-Service -Name wuauserv -ErrorAction SilentlyContinue
+            } catch {
+                Write-StatusLine "CRITICO" "Windows Update" "Falha ao parar serviço wuauserv: $($_.Exception.Message)"
+                $totalFailed++
+            }
+        }
+    }
+
+    if ($confirmBin -match '^[SsYy]') {
+        try {
+            Clear-RecycleBin -Force -ErrorAction Stop
+            Write-StatusLine "OK" "Lixeira" "Lixeira esvaziada com sucesso"
+        } catch {
+            Write-StatusLine "ATENCAO" "Lixeira" "Falha ou cancelamento ao esvaziar Lixeira: $($_.Exception.Message)"
+            $totalFailed++
+        }
+    }
+
+    $totalMB = [math]::Round($totalRecovered / 1MB, 1)
+    Write-Host "`nResumo da Limpeza: $totalMB MB recuperados (pastas medidas) | Ocorrências/falhas: $totalFailed" -ForegroundColor Cyan
+    Write-SsgticLog "Limpeza concluída: $totalMB MB recuperados, $totalFailed falhas"
 }
