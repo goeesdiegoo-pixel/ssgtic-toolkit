@@ -17,8 +17,9 @@ Para baixar, conferir o código e validar o hash SHA-256 antes de executar:
 ```powershell
 irm "https://raw.githubusercontent.com/goeesdiegoo-pixel/ssgtic-toolkit/main/dist/ssgtic.ps1" -OutFile "$env:TEMP\ssgtic.ps1"
 Get-FileHash "$env:TEMP\ssgtic.ps1" -Algorithm SHA256
-# Confira o hash com dist/ssgtic.ps1.sha256 e então execute:
-& "$env:TEMP\ssgtic.ps1"
+# Confira o hash com dist/ssgtic.ps1.sha256 e então execute
+# (leitura explícita em UTF-8: o PowerShell 5.1 assume ANSI e quebraria os acentos):
+iex (Get-Content "$env:TEMP\ssgtic.ps1" -Raw -Encoding UTF8)
 ```
 
 ## Novidades da v1.2.0

@@ -7,7 +7,8 @@ BeforeAll {
 
     # Carrega todos os módulos, exceto o menu (ele inicia o programa ao ser carregado)
     foreach ($f in (Get-ChildItem $Script:SrcDir -Filter '*.ps1' | Where-Object { $_.Name -ne '99-Menu.ps1' } | Sort-Object Name)) {
-        . $f.FullName
+        # Lê como UTF-8 explicitamente (o PS 5.1 assume ANSI em arquivos sem BOM)
+        . ([scriptblock]::Create((Get-Content $f.FullName -Raw -Encoding UTF8)))
     }
 }
 
@@ -15,14 +16,15 @@ Describe 'Estrutura do projeto' {
     It 'todos os arquivos de src/ têm sintaxe PowerShell válida' {
         foreach ($f in (Get-ChildItem $Script:SrcDir -Filter '*.ps1')) {
             $errors = $null
-            [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$null, [ref]$errors)
+            $text = Get-Content $f.FullName -Raw -Encoding UTF8
+            [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
             $errors | Should -BeNullOrEmpty -Because "$($f.Name) deve compilar sem erros"
         }
     }
 
     It 'todo comando chamado pelo menu existe (evita casos como Pause indefinido)' {
         $menu = Join-Path $Script:SrcDir '99-Menu.ps1'
-        $ast = [System.Management.Automation.Language.Parser]::ParseFile($menu, [ref]$null, [ref]$null)
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput((Get-Content $menu -Raw -Encoding UTF8), [ref]$null, [ref]$null)
         $names = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) |
             ForEach-Object { $_.GetCommandName() } | Where-Object { $_ } | Sort-Object -Unique
         $missing = $names | Where-Object { -not (Get-Command $_ -ErrorAction SilentlyContinue) -and $_ -ne 'Start-SsgticMenu' }
