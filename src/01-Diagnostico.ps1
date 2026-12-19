@@ -50,23 +50,13 @@ function Invoke-SsgticDiagnostic {
 
     # 2. Reinícios Inesperados (Kernel-Power 41 & 6008) + BSOD (1001) últimos 14 dias
     $since = (Get-Date).AddDays(-14)
-    $evCheckOk = $true
-    $kp41 = @(); $ev6008 = @(); $bsod = @()
-    try {
-        $kp41 = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=41; StartTime=$since} -ErrorAction Stop)
-    } catch {
-        if ($_.Exception.Message -notmatch "No events were found|Nenhum evento encontrado") { $evCheckOk = $false }
-    }
-    try {
-        $ev6008 = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=6008; StartTime=$since} -ErrorAction Stop)
-    } catch {
-        if ($_.Exception.Message -notmatch "No events were found|Nenhum evento encontrado") { $evCheckOk = $false }
-    }
-    try {
-        $bsod = @(Get-WinEvent -FilterHashtable @{LogName='System'; Id=1001; StartTime=$since} -ErrorAction Stop | Where-Object { $_.ProviderName -match 'BugCheck|WER' })
-    } catch {
-        if ($_.Exception.Message -notmatch "No events were found|Nenhum evento encontrado") { $evCheckOk = $false }
-    }
+    $rKp = Get-SsgticEvents @{LogName='System'; Id=41; StartTime=$since}
+    $rEv = Get-SsgticEvents @{LogName='System'; Id=6008; StartTime=$since}
+    $rBs = Get-SsgticEvents @{LogName='System'; Id=1001; StartTime=$since}
+    $kp41   = $rKp.Events
+    $ev6008 = $rEv.Events
+    $bsod   = @($rBs.Events | Where-Object { $_.ProviderName -match 'BugCheck|WER' })
+    $evCheckOk = ($rKp.Ok -and $rEv.Ok -and $rBs.Ok)
 
     $minidumpOk = $true
     $minidumps = @()
@@ -278,8 +268,9 @@ function Invoke-SsgticDiagnostic {
 
     # 9. Falhas recentes de Aplicativos (últimos 7 dias)
     $appSince = (Get-Date).AddDays(-7)
-    try {
-        $appErrs = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000,1002; StartTime=$appSince} -ErrorAction Stop)
+    $rApp = Get-SsgticEvents @{LogName='Application'; Id=1000,1002; StartTime=$appSince}
+    if ($rApp.Ok) {
+        $appErrs = $rApp.Events
         $report.ErrosApps = @($appErrs | Select-Object -First 10 | ForEach-Object {
             @{ Hora = $_.TimeCreated.ToString("dd/MM HH:mm"); Id = $_.Id; Msg = ($_.Message -split "`n")[0] }
         })
@@ -292,14 +283,9 @@ function Invoke-SsgticDiagnostic {
                 Write-StatusLine "OK" "Falhas de Apps (7d)" "Nenhuma falha crítica de aplicativo"
             }
         }
-    } catch {
-        if ($_.Exception.Message -match "No events were found|Nenhum evento encontrado") {
-            $report.ErrosApps = @()
-            if (-not $Quiet) { Write-StatusLine "OK" "Falhas de Apps (7d)" "Nenhuma falha crítica de aplicativo" }
-        } else {
-            $report.ErrosApps = $null
-            if (-not $Quiet) { Write-StatusLine "ATENCAO" "Falhas de Apps (7d)" "Não foi possível verificar o log Application" }
-        }
+    } else {
+        $report.ErrosApps = $null
+        if (-not $Quiet) { Write-StatusLine "ATENCAO" "Falhas de Apps (7d)" "Não foi possível verificar o log Application" }
     }
 
     if (-not $Quiet) {
@@ -382,10 +368,12 @@ function Invoke-SsgticNetworkDiagnostic {
     # Etapa 3: Resolução DNS
     $dnsStr = if ($netResult.DNSServers.Count -gt 0) { $netResult.DNSServers -join ", " } else { "Nenhum" }
     try {
-        $resolved = Resolve-DnsName -Name $TargetHost -Type A -ErrorAction Stop | Select-Object -First 1
+        $resolved = Resolve-DnsName -Name $TargetHost -Type A -ErrorAction Stop | Where-Object { $_.IPAddress } | Select-Object -First 1
         if ($resolved) {
             $netResult.DNSResolveOk = $true
             Write-StatusLine "OK" "3. Resolução DNS" "$TargetHost resolvido para $($resolved.IPAddress) (DNS: $dnsStr)"
+        } else {
+            Write-StatusLine "CRITICO" "3. Resolução DNS" "Nenhum registro A retornado para $TargetHost (DNS: $dnsStr)"
         }
     } catch {
         $netResult.DNSResolveOk = $false

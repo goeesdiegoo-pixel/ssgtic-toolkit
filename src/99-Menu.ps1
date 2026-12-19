@@ -12,6 +12,7 @@ function Start-SsgticMenu {
         Write-Host "6. Limpeza Segura (prévia, escolhas separadas e resultado real)"
         Write-Host "7. Correções de Sistema (Rede, SFC/DISM, Spooler, Hora)"
         Write-Host "8. Exportar Diagnóstico em JSON ($Script:LogDir)"
+        Write-Host "9. Ferramentas adicionais (Inventário, Segurança, Processos, Impressoras, Portas...)"
         Write-Host "0. Sair"
 
         $choice = Read-Host "`nDigite a opção"
@@ -31,6 +32,7 @@ function Start-SsgticMenu {
             "6" { Invoke-SsgticCleanup; Pause }
             "7" { Invoke-SsgticFixes; Pause }
             "8" { Export-SsgticReport; Pause }
+            "9" { Invoke-SsgticTools }
             "0" { Write-Host "Encerrando SSGTIC Toolkit." -ForegroundColor Cyan; return }
             default { Write-Host "Opção inválida." -ForegroundColor Red }
         }

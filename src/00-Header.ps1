@@ -5,9 +5,9 @@
     Script compilado para execução direta via: irm <URL>/ssgtic.ps1 | iex
 #>
 
-[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$Script:SsgticVersion = "1.1.0"
+$Script:SsgticVersion = "1.2.0"
 $Script:LogDir = "C:\SSGTIC\Logs"
 
 if (-not (Test-Path $Script:LogDir)) {
@@ -63,4 +63,27 @@ function Write-StatusLine {
     Write-Host -NoNewline "$tag " -ForegroundColor $color
     Write-Host -NoNewline ("{0,-24}: " -f $Label) -ForegroundColor White
     Write-Host $Detail -ForegroundColor Gray
+}
+
+function Pause {
+    [void](Read-Host "`nPressione Enter para continuar")
+}
+
+function Confirm-SsgticAction {
+    param([string]$Prompt)
+    $ans = Read-Host "$Prompt [S/N]"
+    return ($ans -match '^[SsYy]')
+}
+
+function Get-SsgticEvents {
+    # Retorna eventos ou lista vazia; Ok=$false somente em falha real (não em "nenhum evento").
+    param([hashtable]$Filter)
+    try {
+        return [pscustomobject]@{ Ok = $true; Events = @(Get-WinEvent -FilterHashtable $Filter -ErrorAction Stop) }
+    } catch {
+        if ($_.FullyQualifiedErrorId -like 'NoMatchingEventsFound*' -or $_.Exception.Message -match 'No events were found|Nenhum evento') {
+            return [pscustomobject]@{ Ok = $true; Events = @() }
+        }
+        return [pscustomobject]@{ Ok = $false; Events = @() }
+    }
 }

@@ -1,4 +1,4 @@
-# SSGTIC Toolkit (v1.1.0)
+# SSGTIC Toolkit (v1.2.0)
 
 Utilitário modular em PowerShell para diagnóstico rápido (Raio-X), diagnóstico de rede por etapas, limpeza com prévia real e correção de erros em estações Windows.
 
@@ -20,6 +20,12 @@ Get-FileHash "$env:TEMP\ssgtic.ps1" -Algorithm SHA256
 # Confira o hash com dist/ssgtic.ps1.sha256 e então execute:
 & "$env:TEMP\ssgtic.ps1"
 ```
+
+## Novidades da v1.2.0
+
+- **Menu 9 – Ferramentas adicionais (`04-Ferramentas.ps1`)**: inventário de hardware/rede, segurança (Defender, Firewall, BitLocker, TPM, hotfixes), top processos, inicialização, impressoras e filas, teste de porta TCP, Wi-Fi, erros críticos recentes e relatório HTML.
+- **Novas correções**: reset dos componentes do Windows Update, reinício do Explorer/cache de ícones e chkdsk somente leitura; resets destrutivos agora pedem confirmação.
+- **Correções internas**: `Pause` definido (não existe no PowerShell), detecção de "sem eventos" independente de idioma, TLS 1.2 sem sobrescrever outros protocolos, DNS usa apenas registros A, e `Build.ps1` agora gera também o `.sha256`.
 
 ## Novidades da v1.1.0
 
